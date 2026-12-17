@@ -4,8 +4,7 @@ from handlers.command_handlers import *
 from handlers.link_handlers import handle_message_link
 from telethon.tl.types import ChannelParticipantsAdmins
 from dotenv import load_dotenv
-from rss.app.core.forwarding_service import forwarding_service
-from rss.app.core import bot_runtime
+from web.app.core import bot_runtime
 from utils.common import *
 from utils.media import *
 from datetime import datetime, timedelta
@@ -131,8 +130,8 @@ async def handle_command(client, event):
         'lr': lambda: handle_list_rule_command(event, command, parts),
         'delete_rule': lambda: handle_delete_rule_command(event, command, parts),
         'dr': lambda: handle_delete_rule_command(event, command, parts),
-        'delete_rss_user': lambda: handle_delete_rss_user_command(event, command, parts),
-        'dru': lambda: handle_delete_rss_user_command(event, command, parts),
+        'delete_admin_user': lambda: handle_delete_admin_user_command(event, command, parts),
+        'dau': lambda: handle_delete_admin_user_command(event, command, parts),
         'resolve': lambda: handle_resolve_command(event, client, parts),
         'fix_access': lambda: handle_resolve_command(event, client, parts),
     }
@@ -148,12 +147,6 @@ async def message_handler(event):
         return
     from message_listener import handle_bot_message
     await handle_bot_message(event, event.client)
-    if text.startswith(('/bind', '/delete', '/switch', '/import', '/backfill')):
-        try:
-            if bot_runtime.user_client:
-                await forwarding_service.reload_rules(bot_runtime.user_client)
-        except Exception as exc:
-            logger.error(f"Bot 命令后热重载失败: {exc}")
 
 
 
@@ -165,11 +158,6 @@ async def callback_handler(event):
     if not await is_admin(event):
         return
     await handle_callback(event)
-    try:
-        if bot_runtime.user_client:
-            await forwarding_service.reload_rules(bot_runtime.user_client)
-    except Exception as exc:
-        logger.error(f"Bot 交互后热重载失败: {exc}")
 
 
 async def send_welcome_message(client):

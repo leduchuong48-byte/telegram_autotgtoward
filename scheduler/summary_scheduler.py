@@ -128,9 +128,11 @@ class SummaryScheduler:
         session = get_session()
         try:
             rule = session.query(ForwardRule).get(rule_id)
+            if not rule:
+                return {"status": "failed"}
             if not is_now:
                 if not rule or not rule.is_summary:
-                    return
+                    return {"status": "no_messages", "message_count": 0}
 
             try:
                 source_chat_id = int(rule.source_chat.telegram_chat_id)
@@ -212,7 +214,7 @@ class SummaryScheduler:
 
                 if not messages:
                     logger.info(f'规则 {rule_id} 没有需要总结的消息')
-                    return
+                    return {"status": "no_messages", "message_count": 0}
 
                 all_messages = '\n'.join(messages)
 
@@ -230,6 +232,10 @@ class SummaryScheduler:
                     prompt=rule.summary_prompt or DEFAULT_SUMMARY_PROMPT,
                     model=rule.ai_model
                 )
+
+                if summary and summary.startswith("AI处理失败:"):
+                    logger.error(f'规则 {rule_id} AI 总结失败: {summary}')
+                    return {"status": "failed"}
 
 
                 if summary:
@@ -306,10 +312,18 @@ class SummaryScheduler:
                             logger.warning(f"置顶总结消息失败: {str(pin_error)}")
 
                     logger.info(f'规则 {rule_id} 总结完成，共处理 {len(messages)} 条消息，分为 {len(summary_parts)} 部分发送')
+                    return {
+                        "status": "completed",
+                        "message_count": len(messages),
+                        "part_count": len(summary_parts),
+                    }
+
+                return {"status": "failed"}
 
             except Exception as e:
                 logger.error(f'执行规则 {rule_id} 的总结任务时出错: {str(e)}')
                 logger.error(f'错误详情: {traceback.format_exc()}')
+                return {"status": "failed"}
 
         finally:
             session.close()

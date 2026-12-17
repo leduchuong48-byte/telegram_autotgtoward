@@ -28,3 +28,7 @@ class HandleMode(enum.Enum):
 class CompareMode(enum.Enum):
     LESS = 'less'
     GREATER = 'greater'
+
+class CommentForwardScope(enum.Enum):
+    OWNER_ONLY = 'owner_only'
+    ALL = 'all'

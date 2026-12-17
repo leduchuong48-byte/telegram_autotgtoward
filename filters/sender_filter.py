@@ -7,6 +7,12 @@ from enums.enums import PreviewMode
 from telethon.errors import FloodWaitError
 from telethon.errors.rpcerrorlist import ChannelPrivateError, ChatWriteForbiddenError, UserNotParticipantError
 from utils.throttle import get_realtime_throttle
+from forwarding.telethon_transport import forward_messages_idempotent, extract_forwarded_messages
+from forwarding.telethon_transport import should_hide_forward_source
+from forwarding.service import get_forwarding_runtime
+from utils.constants import TEMP_DIR
+from forwarding.media_policy import materialize_media
+from forwarding.reference_transport import copy_media_references, MediaReferenceUnsupported
 
 logger = logging.getLogger(__name__)
 
@@ -195,6 +201,23 @@ class SenderFilter(BaseFilter):
         if rule.enable_only_push:
             logger.info('只转发到推送配置，跳过发送')
             return True
+
+        job = getattr(event, "forward_job", None)
+        if job is not None and job.primary_delivered:
+            context.primary_delivery_succeeded = True
+            logger.info('Telegram 主投递已完成，跳过重复发送并继续后置处理')
+            return True
+        if (
+            job is not None
+            and job.primary_delivery_started
+            and not context.forward_via_forward_messages
+        ):
+            context.stop_reason = "delivery_ambiguous"
+            context.stop_reason_detail = (
+                "rebuilt Telegram delivery started without a completion checkpoint"
+            )
+            logger.error("重建式 Telegram 投递状态不明确，停止自动重试")
+            return False
             
         # 获取目标聊天信息
         target_chat = rule.target_chat
@@ -207,6 +230,7 @@ class SenderFilter(BaseFilter):
                 client, target_chat_id, target_chat.name, target_chat_username
             )
             target_chat_id = resolved_id
+            context.resolved_target_entity = target_entity
         except Exception as e:
             logger.error(f"无法解析目标聊天实体，跳过发送: {target_chat.name} ({target_chat_id}) err={str(e)}")
             context.errors.append(f"无法解析目标聊天实体: {target_chat.name} ({target_chat_id})")
@@ -224,7 +248,19 @@ class SenderFilter(BaseFilter):
             if context.forward_via_forward_messages and not getattr(context, "media_blocked", False):
                 logger.info("原消息直接转发模式，跳过重新发送")
                 await self._forward_original_message(context, target_entity, throttle)
+                self._checkpoint_primary_delivery(context)
                 logger.info(f'消息已转发到: {target_chat.name} ({target_chat_id})')
+                return True
+
+            self._checkpoint_primary_delivery_started(context)
+
+            if (getattr(context, "media_reference_mode", False)
+                    and not getattr(context, "media_blocked", False)
+                    and not getattr(context, "is_pure_link_preview", False)
+                    and (context.media_group_messages or (event.message.media and not context.skipped_media))):
+                await self._send_media_references(context, target_entity, parse_mode, throttle)
+                self._checkpoint_primary_delivery(context)
+                logger.info("规则 %s 使用服务器媒体引用发送，未下载媒体", rule.id)
                 return True
 
             # 处理媒体组消息
@@ -239,20 +275,55 @@ class SenderFilter(BaseFilter):
             else:
                 logger.info(f'准备发送纯文本消息')
                 await self._send_text_message(context, target_entity, parse_mode, throttle)
-                
+
+            self._checkpoint_primary_delivery(context)
             logger.info(f'消息已发送到: {target_chat.name} ({target_chat_id})')
             return True
+        except MediaReferenceUnsupported as e:
+            context.stop_reason = "unsupported_media"
+            context.stop_reason_detail = str(e)
+            context.errors.append(str(e))
+            return False
         except FloodWaitError as e:
             wait_time = e.seconds
             logger.warning(f'发送消息频率限制，需要等待 {wait_time} 秒')
             if wait_time < 60:
                 await asyncio.sleep(wait_time)
             context.errors.append(f"发送消息频率限制，需要等待 {wait_time} 秒")
+            self._mark_primary_delivery_ambiguous(
+                context,
+                f"rebuilt Telegram delivery interrupted by FLOOD_WAIT_{wait_time}",
+            )
             return False
         except Exception as e:
             logger.error(f'发送消息时出错: {str(e)}')
             context.errors.append(f"发送消息错误: {str(e)}")
+            self._mark_primary_delivery_ambiguous(
+                context,
+                f"rebuilt Telegram delivery raised after start: {str(e)}",
+            )
             return False
+
+    @staticmethod
+    def _checkpoint_primary_delivery_started(context) -> None:
+        job = getattr(context.event, "forward_job", None)
+        if job is not None:
+            get_forwarding_runtime().store.mark_primary_delivery_started(job.id)
+            context.primary_delivery_started = True
+
+    @staticmethod
+    def _mark_primary_delivery_ambiguous(context, detail: str) -> None:
+        if not getattr(context, "primary_delivery_started", False):
+            return
+        context.stop_reason = "delivery_ambiguous"
+        context.stop_reason_detail = detail
+
+    @staticmethod
+    def _checkpoint_primary_delivery(context) -> None:
+        job = getattr(context.event, "forward_job", None)
+        if job is not None:
+            get_forwarding_runtime().store.mark_primary_delivered(job.id)
+        context.primary_delivery_succeeded = True
 
     async def _forward_original_message(self, context, target_chat, throttle):
         """直接转发原消息，避免下载"""
@@ -265,11 +336,51 @@ class SenderFilter(BaseFilter):
                 message_ids = [event.message.id]
         else:
             message_ids = event.message.id
-        await self._send_with_throttle(
-            throttle,
-            lambda: client.forward_messages(target_chat, message_ids, event.chat_id),
-        )
+        job = getattr(event, "forward_job", None)
+        if job is not None:
+            sent = await self._send_with_throttle(
+                throttle,
+                lambda: forward_messages_idempotent(
+                    client,
+                    event.chat_id,
+                    target_chat,
+                    message_ids,
+                    job.random_ids,
+                    hide_forward_source=should_hide_forward_source(context.rule),
+                ),
+            )
+            context.forwarded_messages = extract_forwarded_messages(
+                client, sent, target_chat, job.random_ids, message_ids
+            )
+        else:
+            sent = await self._send_with_throttle(
+                throttle,
+                lambda: client.forward_messages(
+                    target_chat,
+                    message_ids,
+                    event.chat_id,
+                    drop_author=should_hide_forward_source(context.rule),
+                ),
+            )
+            context.forwarded_messages = extract_forwarded_messages(
+                client, sent, target_chat
+            )
     
+    async def _send_media_references(self, context, target_chat, parse_mode, throttle):
+        messages = context.media_group_messages if context.is_media_group else [context.event.message]
+        messages = [message for message in messages if message.media]
+        if not messages:
+            raise MediaReferenceUnsupported('筛选后没有可发送媒体')
+        caption = context.sender_info + context.message_text + context.time_info + context.original_link
+        for message, size, name in context.skipped_media:
+            caption += f"\n\n⚠️ 媒体文件 {name or '未命名文件'} ({size}MB) 未通过大小筛选"
+        job = getattr(context.event, 'forward_job', None)
+        sent = await self._send_with_throttle(throttle, lambda: copy_media_references(
+            context.client, context.event.client, context.event.chat_id, target_chat,
+            messages, caption, parse_mode, buttons=context.buttons,
+            random_ids=job.random_ids if job else None))
+        context.forwarded_messages = [message for message in (sent or []) if message is not None]
+
     async def _send_media_group(self, context, target_chat, parse_mode, throttle):
         """发送媒体组消息"""
         rule = context.rule
@@ -308,7 +419,7 @@ class SenderFilter(BaseFilter):
         try:
             for message in context.media_group_messages:
                 if message.media:
-                    file_path = await message.download_media(os.path.join(os.getcwd(), 'temp'))
+                    file_path = await materialize_media(context, message)
                     if file_path:
                         files.append(file_path)
             
@@ -318,7 +429,7 @@ class SenderFilter(BaseFilter):
                 if not hasattr(context, 'media_files') or context.media_files is None:
                     context.media_files = []
                 # 将当前下载的文件添加到列表中
-                context.media_files.extend(files)
+                context.media_files.extend(path for path in files if path not in context.media_files)
                 logger.info(f'已将 {len(files)} 个下载的媒体文件路径保存到context.media_files')
                 
                 # 添加发送者信息和消息文本
@@ -392,7 +503,7 @@ class SenderFilter(BaseFilter):
             
             text_to_send += original_link
                 
-            await self._send_with_throttle(
+            sent = await self._send_with_throttle(
                 throttle,
                 lambda: client.send_message(
                     target_chat,
@@ -402,6 +513,8 @@ class SenderFilter(BaseFilter):
                     buttons=context.buttons,
                 ),
             )
+            if sent is not None and hasattr(sent, 'id'):
+                context.forwarded_messages = [sent]
             logger.info(f'媒体文件超过大小限制，仅转发文本')
             return
         
@@ -419,7 +532,7 @@ class SenderFilter(BaseFilter):
                     context.original_link
                 )
                 
-                await self._send_with_throttle(
+                sent = await self._send_with_throttle(
                     throttle,
                     lambda: client.send_file(
                         target_chat,
@@ -434,6 +547,9 @@ class SenderFilter(BaseFilter):
                         }[rule.is_preview],
                     ),
                 )
+                if sent is not None:
+                    sent_list = sent if isinstance(sent, list) else [sent]
+                    context.forwarded_messages.extend(m for m in sent_list if m is not None and hasattr(m, 'id'))
                 logger.info(f'媒体消息已发送')
             except Exception as e:
                 logger.error(f'发送媒体消息时出错: {str(e)}')
@@ -468,7 +584,7 @@ class SenderFilter(BaseFilter):
         # 组合消息文本
         message_text = context.sender_info + context.message_text + context.time_info + context.original_link
         
-        await self._send_with_throttle(
+        sent = await self._send_with_throttle(
             throttle,
             lambda: client.send_message(
                 target_chat,
@@ -478,4 +594,6 @@ class SenderFilter(BaseFilter):
                 buttons=context.buttons,
             ),
         )
+        if sent is not None and hasattr(sent, 'id'):
+            context.forwarded_messages = [sent]
         logger.info(f'{"带预览的" if link_preview else "无预览的"}文本消息已发送') 

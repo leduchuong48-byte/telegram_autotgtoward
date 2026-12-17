@@ -40,6 +40,16 @@ class AIFilter(BaseFilter):
                 logger.info("AI处理未开启，返回原始消息")
                 return True
 
+            candidates = context.media_group_messages if context.is_media_group else [event.message]
+            needs_images = not getattr(context, "media_blocked", False) and any(getattr(msg, 'photo', None) or
+                str(getattr(getattr(msg, 'document', None), 'mime_type', '')).startswith('image/')
+                for msg in candidates)
+            if rule.enable_ai_upload_image and needs_images and not getattr(context, 'downloads_allowed', False):
+                context.stop_reason = 'download_policy'
+                context.stop_reason_detail = 'AI 看图与此来源禁止下载的策略冲突'
+                context.errors.append(context.stop_reason_detail)
+                return False
+
             # 处理媒体组消息
             if context.is_media_group:
                 logger.info(f"is_media_group: {context.is_media_group}")
@@ -48,7 +58,7 @@ class AIFilter(BaseFilter):
             image_files = []
             has_media_to_process = False
             
-            if rule.enable_ai_upload_image:
+            if rule.enable_ai_upload_image and not getattr(context, "media_blocked", False):
                 # 检查是否有已下载的媒体文件
                 if context.media_files:
                     # 已经下载好的文件，需要读取到内存

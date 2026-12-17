@@ -8,10 +8,10 @@ from handlers.button.button_helpers import create_ai_settings_buttons, create_mo
 from models.models import ForwardRule, RuleSync
 from telethon import Button
 import logging
-from utils.common import get_main_module, get_ai_settings_text
+from utils.common import get_main_module, get_ai_settings_text, format_bot_prompt_preview
 from utils.common import is_admin
 from scheduler.summary_scheduler import SummaryScheduler
-from rss.app.core.config_manager import config_manager
+from web.app.core.config_manager import config_manager
 from ai.openai_base_provider import OpenAIBaseProvider
 
 
@@ -94,7 +94,9 @@ async def callback_set_summary_prompt(event, rule_id, session, message, data):
         logger.exception(e)
 
     try:
-        current_prompt = rule.summary_prompt or os.getenv('DEFAULT_SUMMARY_PROMPT', '未设置')
+        current_prompt = format_bot_prompt_preview(
+            rule.summary_prompt or os.getenv('DEFAULT_SUMMARY_PROMPT', '未设置')
+        )
         await message.edit(
             f"请发送新的AI总结提示词\n"
             f"当前规则ID: `{rule_id}`\n"
@@ -220,7 +222,9 @@ async def callback_set_ai_prompt(event, rule_id, session, message, data):
         logger.exception(e)
 
     try:
-        current_prompt = rule.ai_prompt or os.getenv('DEFAULT_AI_PROMPT', '未设置')
+        current_prompt = format_bot_prompt_preview(
+            rule.ai_prompt or os.getenv('DEFAULT_AI_PROMPT', '未设置')
+        )
         await message.edit(
             f"请发送新的AI提示词\n"
             f"当前规则ID: `{rule_id}`\n"
@@ -474,8 +478,24 @@ async def callback_summary_now(event, rule_id, session, message, data):
         
         try:
             # 执行总结任务
-            await asyncio.create_task(scheduler._execute_summary(rule.id,is_now=True))
-            logger.info(f"已启动规则 {rule_id} 的立即总结任务")
+            result = await scheduler._execute_summary(rule.id, is_now=True)
+            result = result or {"status": "failed"}
+            if result.get("status") == "completed":
+                await message.edit(
+                    f"规则 {rule_id} 的总结已发送（处理 {result.get('message_count', 0)} 条消息）。",
+                    buttons=[[Button.inline("返回", f"ai_settings:{rule_id}")]],
+                )
+            elif result.get("status") == "no_messages":
+                await message.edit(
+                    "没有可总结的新消息。",
+                    buttons=[[Button.inline("返回", f"ai_settings:{rule_id}")]],
+                )
+            else:
+                await message.edit(
+                    "总结生成失败，请检查 AI 服务配置或稍后重试。",
+                    buttons=[[Button.inline("返回", f"ai_settings:{rule_id}")]],
+                )
+            logger.info(f"规则 {rule_id} 的立即总结任务结束: {result.get('status')}")
         except Exception as e:
             logger.error(f"执行总结任务失败: {str(e)}")
             logger.error(traceback.format_exc())

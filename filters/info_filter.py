@@ -24,6 +24,9 @@ class InfoFilter(BaseFilter):
         """
         rule = context.rule
         event = context.event
+        if getattr(rule, "strict_hide_sender", False):
+            # Clear any attribution already prepared by an earlier pass.
+            context.sender_info = ''
 
         # logger.info(f"InfoFilter处理消息前，context: {context.__dict__}")
         try:
@@ -51,7 +54,7 @@ class InfoFilter(BaseFilter):
                 logger.info(f'添加原始链接: {context.original_link}')
             
             # 添加发送者信息
-            if rule.is_original_sender:
+            if rule.is_original_sender and not getattr(rule, "strict_hide_sender", False):
                 try:
                     logger.info("开始获取发送者信息")
                     sender_name = "Unknown Sender"  # 默认值

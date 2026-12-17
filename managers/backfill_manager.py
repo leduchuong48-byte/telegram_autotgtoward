@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import re
+import secrets
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, AsyncIterator, Callable, Dict, Optional
@@ -11,13 +12,14 @@ from sqlalchemy.orm import joinedload, selectinload
 from telethon.errors import FloodWaitError
 from telethon.tl.types import DocumentAttributeAudio, DocumentAttributeVideo
 
-from filters.process import process_forward_rule
-from handlers import user_handler
 from models.models import ForwardRule, get_session
 from utils.common import check_keywords
 from utils.media import get_media_size
 from enums.enums import CompareMode
 from utils.dedup import build_dedup_key, claim_processed, is_processed
+from forwarding.service import get_forwarding_runtime
+from forwarding.reference_transport import copy_media_references
+from forwarding.telethon_transport import forward_messages_idempotent
 
 
 def _get_env_bool(name: str, default: bool) -> bool:
@@ -300,13 +302,14 @@ def _extract_group_text(messages) -> str:
 
 
 async def _forward_with_flood_wait(
-    client, target_chat_id: int, message_ids, source_chat_id: int, rule_id: int
+    client, target_chat_id: int, message_ids, source_chat_id: int, rule_id: int, *, hide_forward_source: bool
 ) -> tuple[bool, Optional[int]]:
+    random_ids = (secrets.randbits(63) or 1,)
     max_attempts = 2
     last_wait_seconds = None
     for attempt in range(1, max_attempts + 1):
         try:
-            await client.forward_messages(target_chat_id, message_ids, source_chat_id)
+            await forward_messages_idempotent(client, source_chat_id, target_chat_id, message_ids, random_ids, hide_forward_source=hide_forward_source)
             return True, last_wait_seconds
         except FloodWaitError as e:
             wait_seconds = e.seconds
@@ -324,13 +327,13 @@ async def _forward_with_flood_wait(
 
 
 async def _forward_messages_with_flood_wait(
-    client, target_chat_id: int, message_ids, source_chat_id: int, rule_id: int
+    client, target_chat_id: int, message_ids, source_chat_id: int, rule_id: int, *, hide_forward_source: bool
 ) -> tuple[bool, Optional[int], Optional[object]]:
     max_attempts = 2
     last_wait_seconds = None
     for attempt in range(1, max_attempts + 1):
         try:
-            result = await client.forward_messages(target_chat_id, message_ids, source_chat_id)
+            result = await client.forward_messages(target_chat_id, message_ids, source_chat_id, drop_author=hide_forward_source)
             return True, last_wait_seconds, result
         except FloodWaitError as e:
             wait_seconds = e.seconds
@@ -348,61 +351,35 @@ async def _forward_messages_with_flood_wait(
 
 
 async def _forward_messages_with_flood_wait_custom_caption(
-    client,
-    target_chat_id: int,
-    message_ids,
-    source_chat_id: int,
-    rule_id: int,
-    caption: str,
+    client, target_chat_id: int, message_ids, source_chat_id: int, rule_id: int,
+    caption: str, *, source_client, parse_mode,
 ) -> tuple[bool, Optional[int]]:
-    max_attempts = 2
-    last_wait_seconds = None
-    for attempt in range(1, max_attempts + 1):
+    # Only used in hidden mode when an excluded non-video item carries the caption.
+    ids = message_ids if isinstance(message_ids, list) else [message_ids]
+    if not ids:
+        return True, None
+    random_ids = (secrets.randbits(63) or 1,)
+    last_wait = None
+    for attempt in range(2):
         try:
-            ids = message_ids if isinstance(message_ids, list) else [message_ids]
-            if not ids:
-                return True, last_wait_seconds
-
-            messages = await client.get_messages(source_chat_id, ids=ids)
-            if isinstance(messages, list):
-                items = [msg for msg in messages if msg and msg.media]
-                items.sort(key=lambda msg: msg.id)
-            else:
-                items = [messages] if messages and messages.media else []
-
-            if not items:
-                logger.warning(f"规则 {rule_id} 合并转发失败: 未找到可发送的媒体")
-                return False, last_wait_seconds
-
-            if len(items) == 1:
-                await client.send_file(
-                    target_chat_id,
-                    items[0],
-                    caption=caption or None,
-                )
-            else:
-                captions = None
-                if caption:
-                    captions = [caption] + [""] * (len(items) - 1)
-                await client.send_file(
-                    target_chat_id,
-                    items,
-                    caption=captions,
-                )
-            return True, last_wait_seconds
-        except FloodWaitError as e:
-            wait_seconds = e.seconds
-            last_wait_seconds = wait_seconds
-            logger.warning(
-                f"规则 {rule_id} 合并转发触发限流，需要等待 {wait_seconds} 秒 (尝试 {attempt}/{max_attempts})"
-            )
-            if attempt >= max_attempts:
-                return False, last_wait_seconds
-            await asyncio.sleep(wait_seconds + 1)
-        except Exception as e:
-            logger.warning(f"规则 {rule_id} 合并转发失败: {str(e)}")
-            return False, last_wait_seconds
-    return False, last_wait_seconds
+            messages = await source_client.get_messages(source_chat_id, ids=ids)
+            items = list(messages) if isinstance(messages, (list, tuple)) else [messages]
+            if any(item is None or not getattr(item, 'media', None) for item in items) or len(items) != len(ids):
+                return False, last_wait
+            if any(getattr(item, 'noforwards', False) for item in items):
+                raise ValueError('protected source cannot be copied')
+            await copy_media_references(client, source_client, source_chat_id, target_chat_id,
+                items, caption, parse_mode, random_ids=random_ids, preserve_remaining_captions=False)
+            return True, last_wait
+        except FloodWaitError as exc:
+            last_wait = exc.seconds
+            if attempt:
+                return False, last_wait
+            await asyncio.sleep(last_wait + 1)
+        except Exception as exc:
+            logger.warning('规则 %s 服务器引用合并发送失败，停止发送: %s', rule_id, type(exc).__name__)
+            return False, last_wait
+    return False, last_wait
 
 
 async def _edit_caption_with_flood_wait(
@@ -540,7 +517,7 @@ async def start_backfill_task(
                     progress_callback=lambda payload: _update_task_progress(info, payload),
                 )
                 info.status = "succeeded"
-                info.message = "回填任务已完成"
+                info.message = "回填任务已入队"
             except asyncio.CancelledError:
                 info.status = "canceled"
                 info.message = "回填任务已停止"
@@ -735,6 +712,18 @@ def _load_rule_for_processing(rule_id: int) -> Optional[ForwardRule]:
         session.close()
 
 
+def _load_privacy_mode(rule_id: int) -> bool:
+    """Read one current policy before sending; missing configuration fails closed."""
+    session = get_session()
+    try:
+        row = session.query(ForwardRule.strict_hide_sender).filter(ForwardRule.id == rule_id).first()
+        if row is None or row[0] is None:
+            raise ValueError('规则隐藏模式不可用，停止发送')
+        return bool(row[0])
+    finally:
+        session.close()
+
+
 async def _iter_last_messages(
     user_client, source_chat_id: int, limit: int, stop_event: Optional[asyncio.Event] = None
 ) -> AsyncIterator:
@@ -858,6 +847,7 @@ async def run_backfill(
     not_forwarded = 0
     skip_reasons: Dict[str, int] = {}
     recent_reason_samples: list[Dict[str, Any]] = []
+    forwarding_runtime = get_forwarding_runtime()
 
     if notify_chat_id:
         try:
@@ -900,83 +890,35 @@ async def run_backfill(
                 })
 
             event = BackfillEvent(message, user_client)
-            dedup_key = None
             try:
-                dedup_key = build_dedup_key(event)
-                if not dedup_key:
-                    continue
-
-                if is_processed(rule.id, dedup_key):
+                enqueue_result = forwarding_runtime.enqueue(rule, event)
+                if not enqueue_result.created:
                     skipped_dup += 1
                     _inc_reason(skip_reasons, "duplicate")
-                    _push_reason_sample(recent_reason_samples, "duplicate", getattr(message, "id", None), "message already processed")
-                    continue
-
-                flood_wait_seconds = None
-                stop_reason = None
-                stop_reason_detail = ''
-                stop_stage = ''
-                if rule.use_bot:
-                    result = await process_forward_rule(bot_client, event, str(source_chat_id), rule)
-                    if isinstance(result, dict):
-                        ok = bool(result.get('ok'))
-                        stop_stage = result.get('stop_stage') or ''
-                        stop_reason = _normalize_stop_reason(
-                            result.get('stop_reason'),
-                            result.get('stop_reason_detail') or '',
-                            stop_stage,
-                        )
-                        stop_reason_detail = result.get('stop_reason_detail') or ''
-                    else:
-                        ok = bool(result)
-                else:
-                    ok, flood_wait_seconds = await user_handler.process_forward_rule(
-                        user_client, event, str(source_chat_id), rule
-                    )
-
-                if ok is None:
-                    ok = True
-
-                if ok:
-                    processed += 1
-                    if not claim_processed(rule.id, dedup_key):
-                        logger.warning(f"回填去重写入失败或已存在: rule={rule.id}, key={dedup_key}")
-                    if throttle:
-                        if flood_wait_seconds:
-                            throttle.on_flood_wait(flood_wait_seconds)
-                        else:
-                            throttle.on_success()
-                else:
-                    not_forwarded += 1
-                    bucket = _normalize_stop_reason(stop_reason, stop_reason_detail, stop_stage)
-                    _inc_reason(skip_reasons, bucket)
-                    detail = stop_reason_detail or "process_forward_rule returned false"
-                    if stop_stage:
-                        detail = f"{stop_stage}: {detail}"
                     _push_reason_sample(
                         recent_reason_samples,
-                        bucket,
+                        "duplicate",
                         getattr(message, "id", None),
-                        detail,
+                        "message already queued or delivered",
                     )
-                    if throttle:
-                        if flood_wait_seconds:
-                            throttle.on_flood_wait(flood_wait_seconds)
-                        else:
-                            throttle.on_failure()
+                    continue
+
+                processed += 1
+                if throttle:
+                    throttle.on_success()
             except asyncio.CancelledError:
                 stopped = True
                 raise
             except Exception as e:
-                logger.error(f"回填处理消息失败: rule={rule.id}, key={dedup_key}, err={str(e)}")
+                logger.error(f"回填消息入队失败: rule={rule.id}, message={getattr(message, 'id', None)}, err={str(e)}")
                 not_forwarded += 1
-                err_text = str(e)
-                if "FloodWait" in err_text:
-                    _inc_reason(skip_reasons, "forward_failed")
-                    _push_reason_sample(recent_reason_samples, "forward_failed", getattr(message, "id", None), err_text)
-                else:
-                    _inc_reason(skip_reasons, "unknown")
-                    _push_reason_sample(recent_reason_samples, "unknown", getattr(message, "id", None), err_text)
+                _inc_reason(skip_reasons, "enqueue_failed")
+                _push_reason_sample(
+                    recent_reason_samples,
+                    "enqueue_failed",
+                    getattr(message, "id", None),
+                    str(e),
+                )
                 if throttle:
                     throttle.on_failure()
 
@@ -993,12 +935,12 @@ async def run_backfill(
                 try:
                     await bot_client.send_message(
                         notify_chat_id,
-                        f"回填进度：已扫描 {scanned}，已处理 {processed}，已跳过 {skipped_dup}，未转发 {not_forwarded}",
+                        f"回填进度：已扫描 {scanned}，已入队 {processed}，已跳过 {skipped_dup}，入队失败 {not_forwarded}",
                     )
                 except Exception:
                     pass
                 logger.info(
-                    f"回填进度：已扫描 {scanned}，已处理 {processed}，已跳过 {skipped_dup}，未转发 {not_forwarded}"
+                    f"回填进度：已扫描 {scanned}，已入队 {processed}，已跳过 {skipped_dup}，入队失败 {not_forwarded}"
                 )
             if progress_callback:
                 progress_callback({
@@ -1018,22 +960,22 @@ async def run_backfill(
             if stopped:
                 await bot_client.send_message(
                     notify_chat_id,
-                    f"回填已停止：已扫描 {scanned}，已处理 {processed}，已跳过 {skipped_dup}，未转发 {not_forwarded}",
+                    f"回填已停止：已扫描 {scanned}，已入队 {processed}，已跳过 {skipped_dup}，入队失败 {not_forwarded}",
                 )
             else:
                 await bot_client.send_message(
                     notify_chat_id,
-                    f"回填完成：已扫描 {scanned}，已处理 {processed}，已跳过 {skipped_dup}，未转发 {not_forwarded}",
+                    f"回填入队完成：已扫描 {scanned}，已入队 {processed}，已跳过 {skipped_dup}，入队失败 {not_forwarded}",
                 )
         except Exception:
             pass
     if stopped:
         logger.info(
-            f"回填已停止：已扫描 {scanned}，已处理 {processed}，已跳过 {skipped_dup}，未转发 {not_forwarded}"
+            f"回填已停止：已扫描 {scanned}，已入队 {processed}，已跳过 {skipped_dup}，入队失败 {not_forwarded}"
         )
     else:
         logger.info(
-            f"回填完成：已扫描 {scanned}，已处理 {processed}，已跳过 {skipped_dup}，未转发 {not_forwarded}"
+            f"回填入队完成：已扫描 {scanned}，已入队 {processed}，已跳过 {skipped_dup}，入队失败 {not_forwarded}"
         )
     if progress_callback:
         progress_callback({
@@ -1043,7 +985,7 @@ async def run_backfill(
             "not_forwarded": not_forwarded,
             "skip_reasons": skip_reasons,
             "recent_reason_samples": recent_reason_samples,
-            "message": "回填已停止" if stopped else "回填已完成",
+            "message": "回填已停止" if stopped else "回填已入队",
         })
 
 
@@ -1180,7 +1122,6 @@ async def run_video_forward(
                 pass_message_ids = []
                 over_message_ids = []
                 message_text = ""
-                use_merge_caption = False
                 video_messages = None
 
                 if grouped_id:
@@ -1204,7 +1145,6 @@ async def run_video_forward(
                         _push_reason_sample(recent_reason_samples, "media_type", getattr(message, "id", None), "no media passed filter in group")
                         continue
                     message_text = _extract_group_text(group_messages)
-                    use_merge_caption = bool(message_text)
                     pass_message_ids = [item.id for item in passed_videos]
                     over_message_ids = [item.id for item in over_limit_videos]
                 else:
@@ -1245,62 +1185,37 @@ async def run_video_forward(
                     _push_reason_sample(recent_reason_samples, "filter_chain_blocked", getattr(message, "id", None), "all candidate media removed")
                     continue
 
-                if use_merge_caption and (pass_message_ids or over_message_ids):
-                    caption = message_text or ""
-                    ok = False
-                    flood_wait_seconds = None
-                    caption_for_pass = caption if pass_message_ids else ""
-                    caption_for_over = caption if over_message_ids else ""
-                    ok = True
-
-                    if pass_message_ids:
-                        ok_pass, wait_pass = await _forward_messages_with_flood_wait_custom_caption(
-                            forward_client,
-                            target_chat_id,
-                            pass_message_ids,
-                            source_chat_id,
-                            rule.id,
-                            caption_for_pass,
+                # Privacy is fresh for this unsent batch; retries keep the captured value.
+                hide_source = _load_privacy_mode(rule.id)
+                ok = True
+                flood_wait_seconds = None
+                for actor, ids, is_fallback in (
+                    (forward_client, pass_message_ids, False),
+                    (user_client, over_message_ids, True),
+                ):
+                    if not ids:
+                        continue
+                    # Native forwarding already preserves video captions. Merge only
+                    # when text belongs to an excluded non-video item, and privacy is on.
+                    merge_caption = hide_source and grouped_id and any(
+                        _get_message_text(item) and item.id not in pass_message_ids + over_message_ids
+                        for item in group_messages
+                    )
+                    if merge_caption:
+                        sent, wait = await _forward_messages_with_flood_wait_custom_caption(
+                            actor, target_chat_id, ids, source_chat_id, rule.id, message_text,
+                            source_client=user_client, parse_mode=None,
                         )
-                        ok = ok and ok_pass
-                        if wait_pass:
-                            flood_wait_seconds = max(flood_wait_seconds or 0, wait_pass)
-
-                    if over_message_ids:
-                        ok_over, wait_over = await _forward_messages_with_flood_wait_custom_caption(
-                            user_client,
-                            target_chat_id,
-                            over_message_ids,
-                            source_chat_id,
-                            rule.id,
-                            caption_for_over,
+                    else:
+                        sent, wait = await _forward_with_flood_wait(
+                            actor, target_chat_id, ids, source_chat_id, rule.id,
+                            hide_forward_source=hide_source,
                         )
-                        ok = ok and ok_over
-                        if wait_over:
-                            flood_wait_seconds = max(flood_wait_seconds or 0, wait_over)
-                        if ok_over:
-                            fallback_user_forwarded += len(over_message_ids)
-                else:
-                    ok = True
-                    flood_wait_seconds = None
-
-                    if pass_message_ids:
-                        ok_pass, wait_pass = await _forward_with_flood_wait(
-                            forward_client, target_chat_id, pass_message_ids, source_chat_id, rule.id
-                        )
-                        ok = ok and ok_pass
-                        if wait_pass:
-                            flood_wait_seconds = max(flood_wait_seconds or 0, wait_pass)
-
-                    if over_message_ids:
-                        ok_over, wait_over = await _forward_with_flood_wait(
-                            user_client, target_chat_id, over_message_ids, source_chat_id, rule.id
-                        )
-                        ok = ok and ok_over
-                        if wait_over:
-                            flood_wait_seconds = max(flood_wait_seconds or 0, wait_over)
-                        if ok_over:
-                            fallback_user_forwarded += len(over_message_ids)
+                    ok = ok and sent
+                    if wait:
+                        flood_wait_seconds = max(flood_wait_seconds or 0, wait)
+                    if sent and is_fallback:
+                        fallback_user_forwarded += len(ids)
 
                 if ok:
                     processed += 1

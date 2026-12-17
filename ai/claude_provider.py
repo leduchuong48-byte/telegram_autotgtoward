@@ -3,7 +3,7 @@ import anthropic
 from .base import BaseAIProvider
 import os
 import logging
-from rss.app.core.config_manager import config_manager
+from web.app.core.config_manager import config_manager
 
 logger = logging.getLogger(__name__)
 

@@ -1,1 +1,1 @@
-🤖 WebUI Telegram forward hub: link/chat_id rules, Bot+Web sync, NAS self-hosted. 🚀
+Telegram 转发机器人：Bot 命令菜单控管为主，WebUI 辅助，零下载与持久队列。

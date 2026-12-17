@@ -7,7 +7,7 @@ from .openai_base_provider import OpenAIBaseProvider
 import os
 import logging
 import base64
-from rss.app.core.config_manager import config_manager
+from web.app.core.config_manager import config_manager
 
 logger = logging.getLogger(__name__)
 

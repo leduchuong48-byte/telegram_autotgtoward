@@ -1,6 +1,6 @@
 from sqlalchemy.exc import IntegrityError
 from telethon import Button
-from models.models import MediaTypes, MediaExtensions, ProcessedMessage
+from models.models import MediaTypes, MediaExtensions, ForwardReceipt
 from enums.enums import AddMode, ForwardMode
 from models.models import get_session, Keyword, ReplaceRule, User, RuleSync
 from utils.common import *
@@ -14,8 +14,6 @@ import shlex
 import asyncio
 import logging
 import os
-import aiohttp
-from utils.constants import RSS_HOST, RSS_PORT
 import models.models as models
 from utils.auto_delete import respond_and_delete,reply_and_delete,async_delete_user_message
 from utils.common import get_bot_client
@@ -207,8 +205,8 @@ async def handle_backfill_reset_command(event, client, parts):
         rule, source_chat = current
 
         deleted = (
-            session.query(ProcessedMessage)
-            .filter(ProcessedMessage.rule_id == rule.id)
+            session.query(ForwardReceipt)
+            .filter(ForwardReceipt.rule_id == rule.id)
             .delete(synchronize_session=False)
         )
         session.commit()
@@ -970,7 +968,7 @@ async def handle_clear_all_command(event):
     session = get_session()
     try:
         # 删除幂等去重记录（历史回填/实时转发会写入）
-        processed_count = session.query(models.ProcessedMessage).delete(synchronize_session=False)
+        processed_count = session.query(models.ForwardReceipt).delete(synchronize_session=False)
 
         # 删除所有替换规则
         replace_count = session.query(ReplaceRule).delete(synchronize_session=False)
@@ -1067,8 +1065,8 @@ async def handle_help_command(event, command):
         "/import_regex_keyword(/irk) <同时发送文件> - 导入正则关键字\n"
         "/import_replace(/ir) <同时发送文件> - 导入替换规则\n\n"
 
-        "**RSS相关**\n"
-        "/delete_rss_user(/dru) [用户名] - 删除RSS用户\n"
+        "**管理用户**\n"
+        "/delete_admin_user(/dau) [用户名] - 删除管理用户\n"
 
         "**UFB相关**\n"
         "/ufb_bind(/ub) <域名> - 绑定UFB域名\n"
@@ -1166,6 +1164,9 @@ async def handle_import_command(event, command):
             return
 
         # 获取当前规则
+        from types import SimpleNamespace
+        from forwarding.media_policy import materialize_media, cleanup_media_directory
+        import_context = SimpleNamespace(downloads_allowed=True, media_files=[])
         session = get_session()
         try:
             rule_info = await get_current_rule(session, event)
@@ -1174,8 +1175,8 @@ async def handle_import_command(event, command):
 
             rule, source_chat = rule_info
 
-            # 下载文件
-            file_path = await event.message.download_media(TEMP_DIR)
+            # Explicit administrative import, with cancellation-safe storage.
+            file_path = await materialize_media(import_context, event.message)
 
             try:
                 # 读取文件内容
@@ -1277,7 +1278,10 @@ async def handle_import_command(event, command):
                     os.remove(file_path)
 
         finally:
-            session.close()
+            try:
+                cleanup_media_directory(import_context)
+            finally:
+                session.close()
 
     except Exception as e:
         logger.error(f'导入过程出错: {str(e)}')
@@ -2380,26 +2384,12 @@ async def handle_delete_rule_command(event, command, parts):
 
             try:
                 # 清理幂等去重记录（避免残留/外键约束问题）
-                session.query(models.ProcessedMessage).filter(
-                    models.ProcessedMessage.rule_id == rule_id
+                session.query(models.ForwardReceipt).filter(
+                    models.ForwardReceipt.rule_id == rule_id
                 ).delete(synchronize_session=False)
 
                 # 删除规则（关联的替换规则、关键字和媒体类型会自动删除）
                 session.delete(rule)
-
-                # 尝试从RSS服务删除规则数据
-                try:
-                    rss_url = f"http://{RSS_HOST}:{RSS_PORT}/api/rule/{rule_id}"
-                    async with aiohttp.ClientSession() as client_session:
-                        async with client_session.delete(rss_url) as response:
-                            if response.status == 200:
-                                logger.info(f"成功删除RSS规则数据: {rule_id}")
-                            else:
-                                response_text = await response.text()
-                                logger.warning(f"删除RSS规则数据失败 {rule_id}, 状态码: {response.status}, 响应: {response_text}")
-                except Exception as rss_err:
-                    logger.error(f"调用RSS删除API时出错: {str(rss_err)}")
-                    # 不影响主要流程，继续执行
 
                 success_ids.append(rule_id)
             except Exception as e:
@@ -2440,8 +2430,8 @@ async def handle_delete_rule_command(event, command, parts):
         session.close()
 
 
-async def handle_delete_rss_user_command(event, command, parts):
-    """处理 delete_rss_user 命令"""
+async def handle_delete_admin_user_command(event, command, parts):
+    """处理管理用户删除命令。"""
     db_ops = await get_db_ops()
     session = get_session()
 
@@ -2456,7 +2446,7 @@ async def handle_delete_rss_user_command(event, command, parts):
 
         if not users:
             await async_delete_user_message(event.client, event.message.chat_id, event.message.id, 0)
-            await reply_and_delete(event, "RSS系统中没有用户账户")
+            await reply_and_delete(event, "系统中没有管理用户账户")
             return
 
         # 占位，不排除以后有多用户功能，如果指定了用户名，尝试删除该用户
@@ -2466,11 +2456,11 @@ async def handle_delete_rss_user_command(event, command, parts):
                 session.delete(user)
                 session.commit()
                 await async_delete_user_message(event.client, event.message.chat_id, event.message.id, 0)
-                await reply_and_delete(event,f"已删除RSS用户: {specified_username}")
+                await reply_and_delete(event,f"已删除管理用户: {specified_username}")
                 return
             else:
                 await async_delete_user_message(event.client, event.message.chat_id, event.message.id, 0)
-                await reply_and_delete(event,f"未找到用户名为 '{specified_username}' 的RSS用户")
+                await reply_and_delete(event,f"未找到管理用户 '{specified_username}'")
                 return
 
         # 如果没有指定用户名
@@ -2481,7 +2471,7 @@ async def handle_delete_rss_user_command(event, command, parts):
             session.delete(user)
             session.commit()
             await async_delete_user_message(event.client, event.message.chat_id, event.message.id, 0)
-            await reply_and_delete(event,f"已删除RSS用户: {username}")
+            await reply_and_delete(event,f"已删除管理用户: {username}")
             return
 
         # 占位，不排除以后有多用户功能，如果有多个用户，则列出所有用户并提示指定用户名
@@ -2489,11 +2479,11 @@ async def handle_delete_rss_user_command(event, command, parts):
         user_list = "\n".join([f"{i+1}. {username}" for i, username in enumerate(usernames)])
 
         await async_delete_user_message(event.client, event.message.chat_id, event.message.id, 0)
-        await reply_and_delete(event,f"RSS系统中有多个用户，请使用 `/delete_rss_user <用户名>` 指定要删除的用户:\n\n{user_list}")
+        await reply_and_delete(event,f"系统中有多个管理用户，请使用 `/delete_admin_user <用户名>` 指定:\n\n{user_list}")
 
     except Exception as e:
         session.rollback()
-        error_message = f"删除RSS用户时出错: {str(e)}"
+        error_message = f"删除管理用户时出错: {str(e)}"
         logger.error(error_message)
         logger.error(traceback.format_exc())
         await async_delete_user_message(event.client, event.message.chat_id, event.message.id, 0)

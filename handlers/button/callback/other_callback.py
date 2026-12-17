@@ -1,11 +1,10 @@
 import traceback
-import aiohttp
 import os
 import asyncio
 from telethon.tl import types
 
 from handlers.button.button_helpers import create_media_size_buttons,create_media_settings_buttons,create_media_types_buttons,create_media_extensions_buttons
-from models.models import ForwardRule, MediaTypes, MediaExtensions, RuleSync, Keyword, ReplaceRule, ProcessedMessage
+from models.models import ForwardRule, MediaTypes, MediaExtensions, RuleSync, Keyword, ReplaceRule, ForwardReceipt
 from enums.enums import AddMode
 import logging
 from utils.common import get_media_settings_text, get_db_ops
@@ -14,7 +13,7 @@ from models.db_operations import DBOperations
 from handlers.button.button_helpers import create_other_settings_buttons
 from telethon import Button
 from sqlalchemy import inspect
-from utils.constants import RSS_HOST, RSS_PORT,RULES_PER_PAGE
+from utils.constants import RULES_PER_PAGE
 from utils.common import check_and_clean_chats, is_admin
 from utils.auto_delete import reply_and_delete, send_message_and_delete, respond_and_delete
 from managers.state_manager import state_manager
@@ -1074,8 +1073,8 @@ async def callback_perform_delete_rule(event, rule_id_data, session, message, da
             session.query(RuleSync).filter(RuleSync.sync_rule_id == rule.id).delete()
 
         # 删除幂等去重记录（历史回填/实时转发会写入）
-        session.query(ProcessedMessage).filter(
-            ProcessedMessage.rule_id == rule.id
+        session.query(ForwardReceipt).filter(
+            ForwardReceipt.rule_id == rule.id
         ).delete(synchronize_session=False)
 
         # 删除规则
@@ -1083,20 +1082,6 @@ async def callback_perform_delete_rule(event, rule_id_data, session, message, da
 
         # 提交规则删除的更改
         session.commit()
-
-        # 尝试删除RSS服务中的相关数据
-        try:
-            rss_url = f"http://{RSS_HOST}:{RSS_PORT}/api/rule/{rule_id}"
-            async with aiohttp.ClientSession() as client_session:
-                async with client_session.delete(rss_url) as response:
-                    if response.status == 200:
-                        logger.info(f"成功删除RSS规则数据: {rule_id}")
-                    else:
-                        response_text = await response.text()
-                        logger.warning(f"删除RSS规则数据失败 {rule_id}, 状态码: {response.status}, 响应: {response_text}")
-        except Exception as rss_err:
-            logger.error(f"调用RSS删除API时出错: {str(rss_err)}")
-            # 不影响主要流程，继续执行
 
         # 使用通用方法检查并清理不再使用的聊天记录
         deleted_chats = await check_and_clean_chats(session, rule_obj)

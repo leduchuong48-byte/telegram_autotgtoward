@@ -1,142 +1,143 @@
+<div align="center">
+
+<img src="./web/app/static/icons/icon-192.png" width="88" alt="Telegram AutoTG Toward" />
+
 # Telegram AutoTG Toward
 
-![UI Preview](https://raw.githubusercontent.com/leduchuong48-byte/telegram_autotgtoward/main/images/ui_real/ui_dashboard_real.png)
+**Telegram Bot Menu-first self-hosted message forwarding hub with an auxiliary WebUI**
 
-[![Docker Pulls](https://img.shields.io/docker/pulls/leduchuong/telegram_chanel_autotoward?logo=docker&label=Docker%20Pulls&style=flat-square)](https://hub.docker.com/r/leduchuong/telegram_chanel_autotoward)
-[![GitHub Stars](https://img.shields.io/github/stars/leduchuong48-byte/telegram_autotgtoward?style=flat-square)](https://github.com/leduchuong48-byte/telegram_autotgtoward/stargazers)
-[![GitHub Forks](https://img.shields.io/github/forks/leduchuong48-byte/telegram_autotgtoward?style=flat-square)](https://github.com/leduchuong48-byte/telegram_autotgtoward/network/members)
-[![GitHub Issues](https://img.shields.io/github/issues/leduchuong48-byte/telegram_autotgtoward?style=flat-square)](https://github.com/leduchuong48-byte/telegram_autotgtoward/issues)
-[![License](https://img.shields.io/github/license/leduchuong48-byte/telegram_autotgtoward?style=flat-square)](https://github.com/leduchuong48-byte/telegram_autotgtoward/blob/main/LICENSE)
-[![Build: Passing](https://img.shields.io/badge/Build-Passing-brightgreen.svg)](#)
-[![Platform: ARM64/AMD64](https://img.shields.io/badge/Platform-ARM64%2FAMD64-blue.svg)](#)
+![Version](https://img.shields.io/badge/Version-3.5-0a84ff?style=flat-square)
+![BotFirst](https://img.shields.io/badge/Control-Telegram_Bot_Menu-26A5E4?style=flat-square&logo=telegram&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.11+-3776ab?style=flat-square&logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/Auxiliary-FastAPI_WebUI-009688?style=flat-square&logo=fastapi&logoColor=white)
+![Storage](https://img.shields.io/badge/SQLite-Job_Queue-34c759?style=flat-square&logo=sqlite&logoColor=white)
+![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)
 
-[中文](README.md)
+[简体中文](./README.md) · English
 
-> Better alternative to Fluent Reader for E-ink devices.
+[Preview](#preview) · [Features](#features) · [Deployment](#deployment) · [Configuration](#configuration) · [Security](#security)
 
-Telegram AutoTG Toward is a self-hosted Telegram forwarding control center that combines WebUI rule management, filtering, Bot/Web coordination, and optional RSS workflows into one stable operating stack.
+</div>
 
-## Why this tool?
+---
 
-Many Telegram forwarding tools work for short demos but become fragile in long-running deployments with complex filters, multi-target routing, and media constraints. Version `3.2` focuses on strengthening the overall stability of the project so it is safer to run continuously on NAS and homelab environments.
+## Introduction
 
-## Why This Project Is Useful (Pain Points)
+**Telegram AutoTG Toward (v3.5)** is a self-hosted Telegram forwarding controller centered on **interactive Telegram Bot slash commands and inline Menus**. Binding channels, toggling rule options, managing keywords/replacements, enabling strict source hiding, forwarding discussion comments, and starting backfills all happen directly inside Telegram via `/` commands and `/settings`. The built-in **WebUI** acts as an auxiliary companion for inspecting rule overviews, logs, and dead-letter retries.
 
-- Older setups often become unstable after running for a long time, causing forwarding drift or broken rules.
-- Messages that do not match filters could still be forwarded in user mode, making behavior hard to trust.
-- Bot-only administration is not enough for complex operations, and troubleshooting becomes slow.
+> [!NOTE]
+> Safe startup default: when `FORWARDING_MODE` is omitted, the container boots in `disabled` mode (without connecting to Telegram) to prevent unintended delivery during initial setup or upgrades.
 
-## What the Project Does (Features)
+---
 
-- Create, edit, enable, disable, and test Telegram forwarding rules from a WebUI.
-- Apply keyword, regex, media size, replacement template, and delay-based processing.
-- Coordinate Bot and Web operations while keeping optional RSS and AI integrations available.
-- Ship a more stable Docker image for self-hosted, NAS, and homelab deployments.
+## Preview
 
-## Current Release Highlights
+### 1. Telegram Bot Command Menu (Annotated)
 
-- `v3.2` improves the overall stability of the entire project and is recommended for upgrade.
-- Fixes unstable forwarding behavior in long-running workloads.
-- Fixes the issue where messages missing filter conditions could still be forwarded in user mode; strict filtering is now the default.
+![Telegram Bot Command Menu Annotated](./docs/screenshots/bot-command-menu.png)
 
-## UI Preview
+### 2. `/settings` Compact 2-Column Rule Menu (Annotated)
 
-![Dashboard](https://raw.githubusercontent.com/leduchuong48-byte/telegram_autotgtoward/main/images/ui_real/ui_dashboard_real.png)
-![New Rule](https://raw.githubusercontent.com/leduchuong48-byte/telegram_autotgtoward/main/images/ui_real/ui_new_rule_forward_real.png)
-![Login](https://raw.githubusercontent.com/leduchuong48-byte/telegram_autotgtoward/main/images/ui_real/ui_login_real.png)
+![/settings Compact 2-Column Rule Menu Annotated](./docs/screenshots/bot-settings-menu.png)
 
-## ⚡️ Quick Start (Run in 3 seconds)
+### 3. Bot Submenus: AI, Media & Comment Forwarding (Annotated)
 
-```bash
-docker run -d --name telegram_autotgtoward --restart unless-stopped -p 1008:8000 --env-file .env -v $(pwd)/db:/app/db -v $(pwd)/sessions:/app/sessions -v $(pwd)/logs:/app/logs -v $(pwd)/config:/app/config -v $(pwd)/rss/data:/app/rss/data -v $(pwd)/rss/media:/app/rss/media leduchuong/telegram_chanel_autotoward:latest
-```
+![Bot Submenus Annotated](./docs/screenshots/bot-submenus.png)
 
-## Docker Compose (Portainer / NAS ready)
+<details>
+<summary>Expand auxiliary view: WebUI Dashboard Overview</summary>
 
-Copy this into Portainer stacks and hit Deploy. Done.
+<br />
+
+![Auxiliary WebUI Dashboard](./docs/screenshots/dashboard.png)
+
+</details>
+
+---
+
+## Features
+
+| Module | Capabilities | Operational Boundaries |
+| :--- | :--- | :--- |
+| **Bot Command & Inline Menus** | Full slash command menu (`/bind`, `/settings`, `/add`, `/replace`, `/backfill`, `/copy_rule`) and instant-save 2-column inline keyboards | `/settings` resolves rules bound to the current target chat, or accepts `/settings <rule_id>` directly |
+| **Persistent Job Queue** | Unified SQLite queue for live events and historical backfill (`queued`, `running`, `retry`, `succeeded`, `rejected`, `dead_letter`) | Designed for single-instance SQLite persistence; do not share one writable DB across multiple active containers |
+| **Zero-Download Media Policy** | Prohibits disk/memory media downloads for forwardable sources; rewrites copy via Telegram server-side media references | Conflicting download requests (such as external attachment push or AI vision upload) are explicitly rejected with `download_policy` |
+| **Privacy & Comment Sync** | Independent hide-source mode, strict video source verification, and zero-download discussion comment forwarding | Media references are never shared across user/bot sessions; the active sender refreshes its own reference |
+| **Auxiliary WebUI & Modes** | Three isolated modes (`disabled`, `canary`, `active`) plus an optional FastAPI WebUI for monitoring and dead-letter retries | `canary` must run against isolated copies of the database and session directory |
+
+---
+
+## Deployment
 
 ```yaml
 services:
   autotgtoward:
-    image: leduchuong/telegram_chanel_autotoward:latest
-    container_name: telegram_autotgtoward
-    restart: unless-stopped
+    image: leduchuong/telegram_chanel_autotoward:3.5
+    container_name: autotgtoward
+    restart: always
     ports:
-      - "1008:8000"
+      - "1008:${WEB_PORT:-8000}"
     env_file:
       - .env
+    environment:
+      - INVITE_CODE=${INVITE_CODE}
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY}
+      - TZ=${TZ:-Asia/Shanghai}
+      - WEB_HOST=0.0.0.0
+      - WEB_PORT=${WEB_PORT:-8000}
+      - FORWARDING_MODE=${FORWARDING_MODE:-disabled}
+      - FORWARD_TEMP_DIR=/app/runtime/temp
     volumes:
       - ./db:/app/db
-      - ./sessions:/app/sessions
       - ./logs:/app/logs
+      - ./sessions:/app/sessions
+      - ./runtime/temp:/app/runtime/temp
+      - ./ufb/config:/app/ufb/config
       - ./config:/app/config
-      - ./rss/data:/app/rss/data
-      - ./rss/media:/app/rss/media
 ```
 
-## GitHub Topics (pick at least 5)
+Start the service:
 
-`#nas` `#homelab` `#selfhosted` `#synology` `#unraid` `#telegram` `#automation`
+```bash
+cp .env.example .env
+# Fill in API_ID, API_HASH, BOT_TOKEN, USER_ID, INVITE_CODE, and JWT_SECRET_KEY
+docker compose pull && docker compose up -d
+```
 
-## Image Overview
-
-`leduchuong/telegram_chanel_autotoward` is the official Docker Hub image for Telegram AutoTG Toward. It ships `latest` and `3.2` tags for self-hosted users who want a quick, stable Telegram forwarding deployment.
+---
 
 ## Configuration
 
-Before startup, prepare `.env` and set at least `API_ID`, `API_HASH`, `BOT_TOKEN`, `USER_ID`, `INVITE_CODE`, and `JWT_SECRET_KEY`. If you enable RSS, AI providers, or UFB integration, keep the related configuration mounted and persist `db/`, `sessions/`, `logs/`, `config/`, `rss/data/`, and `rss/media/`.
+| Variable | Placeholder | Purpose |
+| :--- | :--- | :--- |
+| `API_ID` | `12345678` | Telegram application ID |
+| `API_HASH` | `your-api-key` | Telegram application hash |
+| `BOT_TOKEN` | `your-token` | Telegram Bot token |
+| `USER_ID` | `100000000` | Administrator numeric Telegram ID |
+| `INVITE_CODE` | `change-me` | Invitation code for auxiliary WebUI registration |
+| `JWT_SECRET_KEY` | `change-me` | Secret key used to sign auxiliary WebUI JWT tokens |
+| `FORWARDING_MODE` | `disabled` | Runtime mode: `disabled`, `canary`, or `active` |
+| `WEB_PORT` | `8000` | Internal auxiliary WebUI port (mapped to host `1008` by default) |
 
-## Getting Started
+---
 
-### Requirements
+## Usage
 
-- Docker 24+ or another compatible container runtime
-- Network access to Telegram APIs
-- A correctly prepared `.env` file
+1. Configure Telegram credentials, set `FORWARDING_MODE=active`, and send `/bind` in the target chat followed by `/settings` to configure rules via the interactive Bot Menu.
+2. Optionally open `http://localhost:1008` for the auxiliary WebUI dashboard, logs, and dead-letter retry view.
 
-### Install
+---
 
-```bash
-git clone https://github.com/leduchuong48-byte/telegram_autotgtoward.git
-cd telegram_autotgtoward
-cp .env.example .env
-```
+## Security
 
-### Run
+> [!IMPORTANT]
+> Always replace default `INVITE_CODE` and `JWT_SECRET_KEY` values before deployment.
 
-```bash
-docker compose up -d --build
-```
+> [!WARNING]
+> Place the auxiliary WebUI behind HTTPS and proper access controls if exposed beyond a private network.
 
-## Usage Example
-
-```bash
-docker run -d   --name telegram_autotgtoward   --restart unless-stopped   -p 1008:8000   --env-file .env   -v $(pwd)/db:/app/db   -v $(pwd)/sessions:/app/sessions   -v $(pwd)/logs:/app/logs   -v $(pwd)/config:/app/config   -v $(pwd)/rss/data:/app/rss/data   -v $(pwd)/rss/media:/app/rss/media   leduchuong/telegram_chanel_autotoward:3.2
-```
-
-## Supported Tags and Dockerfile Links
-
-The recommended tags are `latest` and `3.2`. `latest` tracks the current stable release and `3.2` pins this stability-focused release. The build recipe lives in the repository root `Dockerfile`.
-
-## Where to Get Help
-
-- Issues: https://github.com/leduchuong48-byte/telegram_autotgtoward/issues
-- Discussions: https://github.com/leduchuong48-byte/telegram_autotgtoward/discussions
-
-## Maintainers and Contributors
-
-- Maintainer: [@leduchuong48-byte](https://github.com/leduchuong48-byte)
+---
 
 ## License
 
-This project is licensed under GPL-3.0. See `LICENSE` for details.
-
-## Disclaimer
-
-By using this project, you agree to the terms in [DISCLAIMER.md](DISCLAIMER.md).
-
-## UI Preview
-
-![UI Screenshot](https://raw.githubusercontent.com/leduchuong48-byte/telegram_autotgtoward/main/images/ui_real/ui_dashboard_real.png)
-
-✅ Perfect for Raspberry Pi & Oracle Cloud Free Tier (ARM)
+GPL-3.0. See [LICENSE](./LICENSE) and [Disclaimer](./DISCLAIMER.md).

@@ -27,9 +27,8 @@ ufb/config/config.json
 db/forward.db1
 handlers/bot_handler copy.py
 /temp
+/runtime/temp
 使用场景示例.md
-/rss/media
-/rss/data
 
 /logs
 logs/telegram_forwarder.log
@@ -50,3 +49,20 @@ en_core_web_sm-*.whl
 !.env.example
 llm_settings.local.json
 config.json
+
+# Runtime state and non-Git backups are excluded from source history
+/db/
+/sessions/
+/runtime/
+/rollback_backups/
+/backups/
+/.pytest_cache/
+/.mypy_cache/
+/.ruff_cache/
+*.bak*
+*.before-*
+*.orig
+*.old
+*.tar
+*.tar.gz
+*.zip

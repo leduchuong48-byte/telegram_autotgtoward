@@ -6,7 +6,7 @@ from utils.common import get_db_ops
 from models.models import get_session
 from sqlalchemy import text
 from models.models import ForwardRule
-from rss.app.core.config_manager import config_manager
+from web.app.core.config_manager import config_manager
 
 SUMMARY_TIMES = load_summary_times()
 AI_MODELS= load_ai_models()
@@ -124,6 +124,17 @@ async def create_other_settings_buttons(rule=None,rule_id=None):
 
     current_row = []
     for field, config in OTHER_SETTINGS.items():
+        if field == 'enable_comment_forward':
+            enabled = bool(getattr(rule, 'enable_comment_forward', False))
+            display_value = f"💬 搬运已有评论: {'开启' if enabled else '关闭'}"
+            buttons.append([Button.inline(display_value, f"{config['toggle_action']}:{rule_id}")])
+            continue
+        if field == 'comment_forward_scope':
+            raw_scope = str(getattr(rule, 'comment_forward_scope', 'owner_only') or 'owner_only').strip().lower()
+            scope_label = config['values'].get(raw_scope, '仅频道主/管理员')
+            display_value = f"🎯 评论范围: {scope_label}"
+            buttons.append([Button.inline(display_value, f"{config['toggle_action']}:{rule_id}")])
+            continue
         if field in ['reverse_blacklist', 'reverse_whitelist']:
             is_enabled = getattr(rule, f'enable_{field}', False)
             display_value = f"{'✅ ' if is_enabled else ''}{config['display_name']}"
@@ -140,6 +151,11 @@ async def create_other_settings_buttons(rule=None,rule_id=None):
             display_value = f"{config['display_name']}"
             callback_data = f"{config['toggle_action']}:{rule_id}"
             buttons.append([Button.inline(display_value, callback_data)])
+
+    buttons.append([
+        Button.inline(f"⌛ 延迟秒数: {rule.delay_seconds or 5}秒",
+                      f"set_delay_time:{rule_id}")
+    ])
 
     # 添加返回按钮
     buttons.append([

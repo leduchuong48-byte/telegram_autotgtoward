@@ -1,9 +1,11 @@
+from forwarding.telethon_transport import should_hide_forward_source
 import os
+from utils.rule_setting_guide import GUIDE
 from utils.settings import load_ai_models
 from enums.enums import ForwardMode, MessageMode, PreviewMode, AddMode, HandleMode, CompareMode
 from models.models import get_session
 from telethon import Button
-from utils.constants import RSS_ENABLED, UFB_ENABLED
+from utils.constants import UFB_ENABLED
 
 AI_MODELS = load_ai_models()
 
@@ -35,10 +37,10 @@ RULE_SETTINGS = {
         'toggle_func': lambda current: AddMode.BLACKLIST if current == AddMode.WHITELIST else AddMode.WHITELIST
     },
     'is_filter_user_info': {
-        'display_name': '过滤关键字时是否附带发送者名称和ID',
+        'display_name': GUIDE['filter']['title'],
         'values': {
-            True: '是',
-            False: '否'
+            True: '开启',
+            False: '关闭'
         },
         'toggle_action': 'toggle_filter_user_info',
         'toggle_func': lambda current: not current
@@ -60,7 +62,7 @@ RULE_SETTINGS = {
         }[current]
     },
     'use_bot': {
-        'display_name': '转发方式',
+        'display_name': GUIDE['account']['title'],
         'values': {
             True: '使用机器人',
             False: '使用用户账号'
@@ -127,11 +129,23 @@ RULE_SETTINGS = {
         'toggle_action': 'toggle_ufb',
         'toggle_func': lambda current: not current
     },
+    'hide_forward_source': {
+        'display_name': GUIDE['source']['title'],
+        'values': {True: '隐藏', False: '保留'},
+        'toggle_action': 'toggle_hide_forward_source',
+        'toggle_func': lambda current: not current
+    },
+    'strict_hide_sender': {
+        'display_name': '隐藏转发模式',
+        'values': {True: '开启', False: '关闭'},
+        'toggle_action': 'toggle_strict_hide_sender',
+        'toggle_func': lambda current: not current,
+    },
     'is_original_sender': {
-        'display_name': '原始发送者',
+        'display_name': GUIDE['sender']['title'],
         'values': {
-            True: '显示',
-            False: '隐藏'
+            True: '添加',
+            False: '不添加'
         },
         'toggle_action': 'toggle_original_sender',
         'toggle_func': lambda current: not current
@@ -179,15 +193,6 @@ RULE_SETTINGS = {
             False: '关闭'
         },
         'toggle_action': 'toggle_enable_comment_button',
-        'toggle_func': lambda current: not current
-    },
-    'only_rss': {
-        'display_name': '只转发到RSS',
-        'values': {
-            True: '开启',
-            False: '关闭'
-        },
-        'toggle_action': 'toggle_only_rss',
         'toggle_func': lambda current: not current
     },
     'close_settings': {
@@ -423,6 +428,24 @@ MEDIA_SETTINGS = {
 
 
 OTHER_SETTINGS = {
+    'enable_comment_forward': {
+        'display_name': '搬运已有评论（零下载）',
+        'values': {
+            True: '开启',
+            False: '关闭'
+        },
+        'toggle_action': 'toggle_enable_comment_forward',
+        'toggle_func': lambda current: not bool(current)
+    },
+    'comment_forward_scope': {
+        'display_name': '评论过滤范围',
+        'values': {
+            'owner_only': '仅频道主/管理员',
+            'all': '全部评论'
+        },
+        'toggle_action': 'toggle_comment_forward_scope',
+        'toggle_func': lambda current: 'all' if str(current or 'owner_only').strip().lower() == 'owner_only' else 'owner_only'
+    },
     'copy_rule': {
         'display_name': '复制规则',
         'toggle_action': 'copy_rule',
@@ -510,216 +533,78 @@ async def create_settings_text(rule):
         f"规则ID: `{rule.id}`\n" 
         f"{rule.source_chat.name} --> {rule.target_chat.name}"
     )
+    if not rule.use_bot:
+        text += ("\n\n当前使用用户账号：AI、改写、正文署名等高级设置仍可查看和保存；"
+                 "切换机器人模式后生效。")
+    if should_hide_forward_source(rule):
+        text += ("\n\n🙈 隐藏转发模式已开启：强制隐藏转发标记和发送者署名；"
+                 "关闭后按原生转发保留来源；正文署名偏好会恢复生效。")
     return text
 
-async def create_buttons(rule):
-    """创建规则设置按钮"""
-    buttons = []
-
-    # 获取当前聊天的当前选中规则
-    session = get_session()
-    try:
-        target_chat = rule.target_chat
-        current_add_id = target_chat.current_add_id
-        source_chat = rule.source_chat
-
-        # 添加规则切换按钮
-        is_current = current_add_id == source_chat.telegram_chat_id
-        buttons.append([
-            Button.inline(
-                f"{'✅ ' if is_current else ''}应用当前规则",
-                f"toggle_current:{rule.id}"
-            )
-        ])
-
-        buttons.append([
-            Button.inline(
-                f"是否启用规则: {RULE_SETTINGS['enable_rule']['values'][rule.enable_rule]}",
-                f"toggle_enable_rule:{rule.id}"
-            )
-        ])
-
-        # 当前关键字添加模式
-        buttons.append([
-            Button.inline(
-                f"当前关键字添加模式: {RULE_SETTINGS['add_mode']['values'][rule.add_mode]}",
-                f"toggle_add_mode:{rule.id}"
-            )
-        ])
-
-        # 是否过滤用户信息
-        buttons.append([
-            Button.inline(
-                f"过滤关键字时是否附带发送者名称和ID: {RULE_SETTINGS['is_filter_user_info']['values'][rule.is_filter_user_info]}",
-                f"toggle_filter_user_info:{rule.id}"
-            )
-        ])
-
-        if RSS_ENABLED == 'false':
-            # 处理模式
-            buttons.append([
-                Button.inline(
-                    f"⚙️ 处理模式: {RULE_SETTINGS['handle_mode']['values'][rule.handle_mode]}",
-                    f"toggle_handle_mode:{rule.id}"
-                )
-            ])
-        else:
-            # 处理模式
-            buttons.append([
-                Button.inline(
-                    f"⚙️ 处理模式: {RULE_SETTINGS['handle_mode']['values'][rule.handle_mode]}",
-                    f"toggle_handle_mode:{rule.id}"
-                ),
-                Button.inline(
-                    f"⚠️ 只转发到RSS: {RULE_SETTINGS['only_rss']['values'][rule.only_rss]}",
-                    f"toggle_only_rss:{rule.id}"
-                )
-            ])
-
-
-        buttons.append([
-            Button.inline(
-                f"📥 过滤模式: {RULE_SETTINGS['forward_mode']['values'][rule.forward_mode]}",
-                f"toggle_forward_mode:{rule.id}"
-            ),
-            Button.inline(
-                f"🤖 转发方式: {RULE_SETTINGS['use_bot']['values'][rule.use_bot]}",
-                f"toggle_bot:{rule.id}"
-            )
-        ])
-
-
-        if rule.use_bot:  # 只在使用机器人时显示这些设置
-            buttons.append([
-                Button.inline(
-                    f"🔄 替换模式: {RULE_SETTINGS['is_replace']['values'][rule.is_replace]}",
-                    f"toggle_replace:{rule.id}"
-                ),
-                Button.inline(
-                    f"📝 消息格式: {RULE_SETTINGS['message_mode']['values'][rule.message_mode]}",
-                    f"toggle_message_mode:{rule.id}"
-                )
-            ])
-
-            buttons.append([
-                Button.inline(
-                    f"👁 预览模式: {RULE_SETTINGS['is_preview']['values'][rule.is_preview]}",
-                    f"toggle_preview:{rule.id}"
-                ),
-                Button.inline(
-                    f"🔗 原始链接: {RULE_SETTINGS['is_original_link']['values'][rule.is_original_link]}",
-                    f"toggle_original_link:{rule.id}"
-                )
-            ])
-
-            buttons.append([
-                Button.inline(
-                    f"👤 原始发送者: {RULE_SETTINGS['is_original_sender']['values'][rule.is_original_sender]}",
-                    f"toggle_original_sender:{rule.id}"
-                ),
-                Button.inline(
-                    f"⏰ 发送时间: {RULE_SETTINGS['is_original_time']['values'][rule.is_original_time]}",
-                    f"toggle_original_time:{rule.id}"
-                )
-            ])
-
-            buttons.append([
-                Button.inline(
-                    f"🗑 删除原消息: {RULE_SETTINGS['is_delete_original']['values'][rule.is_delete_original]}",
-                    f"toggle_delete_original:{rule.id}"
-                ),
-                Button.inline(
-                    f"💬 评论区按钮: {RULE_SETTINGS['enable_comment_button']['values'][rule.enable_comment_button]}",
-                    f"toggle_enable_comment_button:{rule.id}"
-                )
-
-            ])
-
-            # 添加延迟过滤器按钮
-            buttons.append([
-                Button.inline(
-                    f"⏱️ 延迟处理: {RULE_SETTINGS['enable_delay']['values'][rule.enable_delay]}",
-                    f"toggle_enable_delay:{rule.id}"
-                ),
-                Button.inline(
-                    f"⌛ 延迟秒数: {rule.delay_seconds or 5}秒",
-                    f"set_delay_time:{rule.id}"
-                )
-            ])
-
-
-
-            # 添加同步规则相关按钮
-            buttons.append([
-                Button.inline(
-                    f"🔄 同步规则: {RULE_SETTINGS['enable_sync']['values'][rule.enable_sync]}",
-                    f"toggle_enable_sync:{rule.id}"
-                ),
-                Button.inline(
-                    f"📡 同步设置",
-                    f"set_sync_rule:{rule.id}"
-                )
-            ])
-
-            if UFB_ENABLED == 'true':
-                buttons.append([
-                    Button.inline(
-                        f"☁️ UFB同步: {RULE_SETTINGS['is_ufb']['values'][rule.is_ufb]}",
-                        f"toggle_ufb:{rule.id}"
-                    )
-                ])
-
-            
-            
-
-            buttons.append([
-                Button.inline(
-                    "🤖 AI设置",
-                    f"ai_settings:{rule.id}"
-                ),
-                Button.inline(
-                    "🎬 媒体设置",
-                    f"media_settings:{rule.id}"
-                ),
-                Button.inline(
-                    "➕ 其他设置",
-                    f"other_settings:{rule.id}"
-                )
-            ])
-
-    
-            buttons.append([
-                Button.inline(
-                    "🔔 推送设置",
-                    f"push_settings:{rule.id}"
-                )
-            ])
-
-        buttons.append([
-            Button.inline(
-                "📽 转发全部视频(严格筛选)",
-                f"forward_all_videos:{rule.id}"
-            )
-        ])
-        buttons.append([
-            Button.inline(
-                "🗑 删除规则",
-                f"perform_delete_rule:{rule.id}"
-            )
-        ])
-
-        buttons.append([
-            Button.inline(
-                "👈 返回",
-                "settings"
-            ),
-            Button.inline(
-                "❌ 关闭",
-                "close_settings"
-            )
-        ])
-
-    finally:
-        session.close()
-
+async def create_buttons(rule, page=1):
+    """创建双列规则菜单；page 保留兼容已发送的分页按钮。"""
+    strict = should_hide_forward_source(rule)
+    is_current = rule.target_chat.current_add_id == rule.source_chat.telegram_chat_id
+    filter_mode = RULE_SETTINGS['forward_mode']['values'][rule.forward_mode]
+    filter_mode = (filter_mode.replace('先黑名单后白名单', '黑→白')
+                   .replace('先白名单后黑名单', '白→黑')
+                   .replace('仅黑名单', '黑名单').replace('仅白名单', '白名单'))
+    buttons = [
+        [
+            Button.inline(f"{'✅ ' if is_current else ''}应用当前规则", f"toggle_current:{rule.id}"),
+            Button.inline(f"规则启用: {RULE_SETTINGS['enable_rule']['values'][rule.enable_rule]}", f"toggle_enable_rule:{rule.id}"),
+        ],
+        [
+            Button.inline(f"关键词添加: {RULE_SETTINGS['add_mode']['values'][rule.add_mode]}", f"toggle_add_mode:{rule.id}"),
+            Button.inline(f"🔎 关键词含发送者: {'开' if rule.is_filter_user_info else '关'}", f"toggle_filter_user_info:{rule.id}"),
+        ],
+        [
+            Button.inline(f"⚙️ 处理模式: {RULE_SETTINGS['handle_mode']['values'][rule.handle_mode]}", f"toggle_handle_mode:{rule.id}"),
+            Button.inline(f"📥 过滤: {filter_mode}", f"toggle_forward_mode:{rule.id}"),
+        ],
+        [Button.inline(f"🤖 发送账号: {'机器人' if rule.use_bot else '用户账号'}", f"toggle_bot:{rule.id}")],
+        [
+            Button.inline(f"🔄 替换模式: {'开启' if rule.is_replace else '关闭'}", f"toggle_replace:{rule.id}"),
+            Button.inline(f"📝 消息格式: {'Markdown' if rule.message_mode == MessageMode.MARKDOWN else 'HTML'}", f"toggle_message_mode:{rule.id}"),
+        ],
+        [
+            Button.inline(f"👁 预览模式: {RULE_SETTINGS['is_preview']['values'][rule.is_preview].replace('跟随原消息', '跟随')}", f"toggle_preview:{rule.id}"),
+            Button.inline(f"🔗 原始链接: {'附带' if rule.is_original_link else '不附带'}", f"toggle_original_link:{rule.id}"),
+        ],
+        [
+            Button.inline(f"👤 正文发送者: {'强制隐藏' if strict else ('添加' if rule.is_original_sender else '不添加')}", f"toggle_original_sender:{rule.id}"),
+            Button.inline(f"⏰ 发送时间: {'显示' if rule.is_original_time else '隐藏'}", f"toggle_original_time:{rule.id}"),
+        ],
+        [
+            Button.inline(f"🗑 删除原消息: {'开启' if rule.is_delete_original else '关闭'}", f"toggle_delete_original:{rule.id}"),
+            Button.inline(f"💬 评论区按钮: {'开启' if rule.enable_comment_button else '关闭'}", f"toggle_enable_comment_button:{rule.id}"),
+        ],
+        [
+            Button.inline(f"⏱ 延迟处理: {'开启' if rule.enable_delay else '关闭'}", f"toggle_enable_delay:{rule.id}"),
+            Button.inline(f"🙈 隐藏转发模式: {'开启' if strict else '关闭'}", f"toggle_strict_hide_sender:{rule.id}"),
+        ],
+        [
+            Button.inline(f"🔄 同步规则: {'开启' if rule.enable_sync else '关闭'}", f"toggle_enable_sync:{rule.id}"),
+            Button.inline("📡 同步设置", f"set_sync_rule:{rule.id}"),
+        ],
+        [
+            Button.inline("🤖 AI设置", f"ai_settings:{rule.id}"),
+            Button.inline("🎬 媒体设置", f"media_settings:{rule.id}"),
+        ],
+        [
+            Button.inline("➕ 其他设置", f"other_settings:{rule.id}"),
+            Button.inline("🔔 推送设置", f"push_settings:{rule.id}"),
+        ],
+        [Button.inline("📽 转发视频（严格筛选）", f"forward_all_videos:{rule.id}")],
+        [
+            Button.inline("🗑 删除规则", f"perform_delete_rule:{rule.id}"),
+            Button.inline("📖 四项设置说明", f"rule_setting_guide:{rule.id}"),
+        ],
+        [
+            Button.inline("👈 返回", "settings"),
+            Button.inline("❌ 关闭", "close_settings"),
+        ],
+    ]
+    if UFB_ENABLED == 'true':
+        buttons[3].append(Button.inline(f"☁️ UFB: {'开' if rule.is_ufb else '关'}", f"toggle_ufb:{rule.id}"))
     return buttons

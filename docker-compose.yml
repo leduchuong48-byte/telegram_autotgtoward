@@ -9,11 +9,10 @@ services:
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
         PIP_TRUSTED_HOST: ${PIP_TRUSTED_HOST:-pypi.tuna.tsinghua.edu.cn}
     # 本地镜像名（可按需改成你自己的 tag）
-    image: telegram_chanel_autotoward:3.2
-    container_name: autotgtoward_anya
-    # 如果需要使用 RSS 功能，请取消以下注释
+    image: telegram_chanel_autotoward:3.5
+    container_name: autotgtoward
     ports:
-      - "1010:8000"
+      - "1008:${WEB_PORT:-8000}"
     restart: always
     env_file:
       - .env
@@ -21,16 +20,18 @@ services:
       - INVITE_CODE=${INVITE_CODE}
       - JWT_SECRET_KEY=${JWT_SECRET_KEY}
       - TZ=${TZ}
+      - WEB_HOST=0.0.0.0
+      - WEB_PORT=${WEB_PORT:-8000}
+      - FORWARDING_MODE=${FORWARDING_MODE:-disabled}
+      - FORWARD_TEMP_DIR=/app/runtime/temp
     volumes:
       - ./db:/app/db
       - ./logs:/app/logs
       - ./sessions:/app/sessions
-      - ./temp:/app/temp
+      - ./runtime/temp:/app/runtime/temp
       - ./ufb/config:/app/ufb/config
       - ./config:/app/config
       - ./config/config.json:/app/config/config.json
-      - ./rss/data:/app/rss/data
-      - ./rss/media:/app/rss/media
     logging:
       driver: "json-file"
       options:
@@ -38,7 +39,7 @@ services:
         max-file: "3"
         compress: "true"
     healthcheck:
-      test: ["CMD-SHELL", "if [ \"$${RSS_ENABLED}\" != \"true\" ]; then exit 0; fi; code=$$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/system/status); [ \"$$code\" = \"200\" ] || [ \"$$code\" = \"401\" ]"]
+      test: ["CMD-SHELL", "code=$$(curl -s -o /dev/null -w '%{http_code}' http://localhost:$${WEB_PORT:-8000}/api/system/status); [ \"$$code\" = \"200\" ] || [ \"$$code\" = \"401\" ]"]
       interval: 30s
       timeout: 5s
       retries: 3

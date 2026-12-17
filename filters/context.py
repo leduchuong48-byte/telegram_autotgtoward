@@ -31,6 +31,9 @@ class MessageContext:
         
         # 记录处理过程中的媒体文件
         self.media_files = []
+        self.media_temp_directory = None
+        self.downloads_allowed = False
+        self.media_reference_mode = True
         
         # 记录发送者信息
         self.sender_info = ''
@@ -49,6 +52,15 @@ class MessageContext:
 
         # 是否直接转发原消息（避免下载）
         self.forward_via_forward_messages = False
+        job = getattr(event, "forward_job", None)
+        self.primary_delivery_started = bool(
+            job and getattr(job, "primary_delivery_started", False)
+        )
+        self.primary_delivery_succeeded = False
+        self.edit_completed = False
+        self.push_delivery_started = bool(
+            job and getattr(job, "push_delivery_started", False)
+        )
         
         # 用于记录媒体组消息
         self.is_media_group = event.message.grouped_id is not None
@@ -73,8 +85,12 @@ class MessageContext:
         # 记录已转发的消息
         self.forwarded_messages = []
         
-        # 评论区链接
+        # 评论区链接与讨论线程上下文
         self.comment_link = None
+        self.comment_button_label = None
+        self.comment_link_embedded = False
+        self.discussion_context = None
+        self.resolved_target_entity = None
         
     def clone(self):
         """创建上下文的副本"""

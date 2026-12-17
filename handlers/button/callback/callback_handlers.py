@@ -1,15 +1,15 @@
+from forwarding.telethon_transport import should_hide_forward_source, set_privacy_mode
+from utils.rule_setting_guide import GUIDE, guide_text
 from handlers.button.button_helpers import create_delay_time_buttons
 from handlers.list_handlers import show_list
-from handlers.button.settings_manager import create_settings_text, create_buttons, RULE_SETTINGS, MEDIA_SETTINGS, AI_SETTINGS
-from models.models import Chat, ReplaceRule, Keyword, ProcessedMessage, get_session, ForwardRule, RuleSync
+from handlers.button.settings_manager import create_settings_text, create_buttons, RULE_SETTINGS, MEDIA_SETTINGS, AI_SETTINGS, OTHER_SETTINGS
+from models.models import Chat, ReplaceRule, Keyword, ForwardReceipt, get_session, ForwardRule, RuleSync
 from telethon import Button
 from handlers.button.callback.ai_callback import *
 from handlers.button.callback.media_callback import *
 from handlers.button.callback.other_callback import *
 from handlers.button.callback.push_callback import *
 import logging
-import aiohttp
-from utils.constants import RSS_HOST, RSS_PORT
 from utils.auto_delete import respond_and_delete,reply_and_delete
 from utils.common import check_and_clean_chats, get_bot_client, get_user_client
 from managers.backfill_manager import (
@@ -111,8 +111,8 @@ async def callback_delete(event, rule_id, session, message, data):
         rule_obj = rule
 
         # 清理幂等去重记录（历史回填/实时转发会写入）
-        session.query(ProcessedMessage).filter(
-            ProcessedMessage.rule_id == rule.id
+        session.query(ForwardReceipt).filter(
+            ForwardReceipt.rule_id == rule.id
         ).delete(synchronize_session=False)
         
         # 先删除替换规则
@@ -130,20 +130,6 @@ async def callback_delete(event, rule_id, session, message, data):
         
         # 提交规则删除的更改
         session.commit()
-        
-        # 尝试删除RSS服务中的相关数据
-        try:
-            rss_url = f"http://{RSS_HOST}:{RSS_PORT}/api/rule/{rule_id}"
-            async with aiohttp.ClientSession() as client_session:
-                async with client_session.delete(rss_url) as response:
-                    if response.status == 200:
-                        logger.info(f"成功删除RSS规则数据: {rule_id}")
-                    else:
-                        response_text = await response.text()
-                        logger.warning(f"删除RSS规则数据失败 {rule_id}, 状态码: {response.status}, 响应: {response_text}")
-        except Exception as rss_err:
-            logger.error(f"调用RSS删除API时出错: {str(rss_err)}")
-            # 不影响主要流程，继续执行
         
         # 使用通用方法检查并清理不再使用的聊天记录
         deleted_chats = await check_and_clean_chats(session, rule_obj)
@@ -231,7 +217,7 @@ async def callback_page(event, rule_id, session, message, data):
 
 async def callback_rule_settings(event, rule_id, session, message, data):
     """处理规则设置的回调"""
-    rule = session.query(ForwardRule).get(rule_id)
+    rule = session.query(ForwardRule).get(str(rule_id).split(':', 1)[0])
     if not rule:
         await event.answer('规则不存在')
         return
@@ -240,6 +226,38 @@ async def callback_rule_settings(event, rule_id, session, message, data):
         await create_settings_text(rule),
         buttons=await create_buttons(rule)
     )
+
+async def callback_rule_setting_guide(event, rule_id, session, message, data):
+    """Display read-only help and return to the current rule settings."""
+    parts = rule_id.split(':', 1)
+    rule = session.query(ForwardRule).get(parts[0])
+    if not rule:
+        await event.answer('规则不存在')
+        return
+    topic = parts[1] if len(parts) > 1 else None
+    if topic and topic not in GUIDE:
+        await event.answer('说明主题不存在')
+        return
+    if topic:
+        item = GUIDE[topic]
+        text = guide_text(topic)
+        if topic == 'sender' and not rule.use_bot:
+            text += "\n\n当前规则选择用户账号，正文署名不会生效。"
+        buttons = [
+            [Button.inline("返回说明目录", f"rule_setting_guide:{rule.id}")],
+            [Button.inline("返回规则设置", f"rule_settings:{rule.id}")],
+        ]
+    else:
+        text = "📖 四项设置说明\n\n" + "\n\n".join(
+            f"{item['title']}：{item['summary']}" for item in GUIDE.values()
+        )
+        buttons = [
+            [Button.inline(item['title'], f"rule_setting_guide:{rule.id}:{key}")]
+            for key, item in GUIDE.items()
+        ]
+        buttons.append([Button.inline("返回规则设置", f"rule_settings:{rule.id}")])
+    await message.edit(text, buttons=buttons, link_preview=False)
+
 
 async def callback_toggle_current(event, rule_id, session, message, data):
     """处理切换当前规则的回调"""
@@ -309,8 +327,8 @@ async def callback_select_delay_time(event, rule_id, session, message, data):
                 message = await event.get_message()
 
                 await message.edit(
-                    await create_settings_text(rule),
-                    buttons=await create_buttons(rule)
+                    "其他设置：",
+                    buttons=await create_other_settings_buttons(rule)
                 )
                 logger.info("界面更新完成")
         except Exception as e:
@@ -554,15 +572,19 @@ async def update_rule_setting(event, rule_id, session, message, field_name, conf
         setting_type: 设置类型 ('rule', 'media', 'ai')
     """
     logger.info(f'找到匹配的设置项: {field_name}')
-    rule = session.query(ForwardRule).get(int(rule_id))
+    rule = session.query(ForwardRule).get(int(str(rule_id).split(":", 1)[0]))
     if not rule:
         logger.warning(f'规则不存在: {rule_id}')
         await event.answer('规则不存在')
         return False
 
-    current_value = getattr(rule, field_name)
+    privacy_setting = field_name in ('strict_hide_sender', 'hide_forward_source')
+    current_value = should_hide_forward_source(rule) if privacy_setting else getattr(rule, field_name)
     new_value = config['toggle_func'](current_value)
-    setattr(rule, field_name, new_value)
+    if privacy_setting:
+        set_privacy_mode(rule, new_value)
+    else:
+        setattr(rule, field_name, new_value)
 
     try:
         # 首先更新当前规则
@@ -592,7 +614,10 @@ async def update_rule_setting(event, rule_id, session, message, field_name, conf
                     old_value = getattr(target_rule, field_name)
                     
                     # 设置新值
-                    setattr(target_rule, field_name, new_value)
+                    if privacy_setting:
+                        set_privacy_mode(target_rule, new_value)
+                    else:
+                        setattr(target_rule, field_name, new_value)
                     session.flush()
                     
                     logger.info(f"同步规则 {sync_rule_id} 的 {field_name} 从 {old_value} 到 {new_value}")
@@ -680,6 +705,13 @@ async def handle_callback(event):
                         success = await update_rule_setting(event, rule_id, session, message, field_name, config, 'ai')
                         if success:
                             return
+
+                # 尝试在OTHER_SETTINGS中查找可切换配置
+                for field_name, config in OTHER_SETTINGS.items():
+                    if action == config['toggle_action'] and config.get('toggle_func') is not None:
+                        success = await update_rule_setting(event, rule_id, session, message, field_name, config, 'other')
+                        if success:
+                            return
         finally:
             session.close()
 
@@ -698,6 +730,8 @@ CALLBACK_HANDLERS = {
     'delete': callback_delete,
     'page': callback_page,
     'rule_settings': callback_rule_settings,
+    'rule_settings_page': callback_rule_settings,
+    'rule_setting_guide': callback_rule_setting_guide,
     'set_summary_time': callback_set_summary_time,
     'set_delay_time': callback_set_delay_time,
     'select_delay_time': callback_select_delay_time,

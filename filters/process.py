@@ -11,8 +11,9 @@ from filters.delay_filter import DelayFilter
 from filters.edit_filter import EditFilter
 from filters.comment_button_filter import CommentButtonFilter
 from filters.init_filter import InitFilter
+from filters.download_policy_filter import DownloadPolicyFilter
 from filters.reply_filter import ReplyFilter
-from filters.rss_filter import RSSFilter
+from filters.comment_forward_filter import CommentForwardFilter
 from filters.push_filter import PushFilter
 logger = logging.getLogger(__name__)
 
@@ -48,6 +49,7 @@ async def process_forward_rule(client, event, chat_id, rule):
 
     # 添加媒体过滤器（处理媒体内容）
     filter_chain.add_filter(MediaFilter())
+    filter_chain.add_filter(DownloadPolicyFilter())
     
     # 添加AI处理过滤器（如果启用了AI处理后的关键字检查，可能会中断处理链）
     filter_chain.add_filter(AIFilter())
@@ -58,9 +60,6 @@ async def process_forward_rule(client, event, chat_id, rule):
     # 添加评论区按钮过滤器
     filter_chain.add_filter(CommentButtonFilter())
 
-    # 添加RSS过滤器
-    filter_chain.add_filter(RSSFilter())
-    
     # 添加编辑过滤器（编辑原始消息）
     filter_chain.add_filter(EditFilter())
 
@@ -69,6 +68,9 @@ async def process_forward_rule(client, event, chat_id, rule):
     
     # 添加回复过滤器（处理媒体组消息的评论区按钮）
     filter_chain.add_filter(ReplyFilter())
+
+    # 添加评论搬运过滤器（零下载搬运主帖已有评论）
+    filter_chain.add_filter(CommentForwardFilter())
 
     # 添加推送过滤器
     filter_chain.add_filter(PushFilter())

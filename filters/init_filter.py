@@ -30,7 +30,10 @@ class InitFilter(BaseFilter):
 
         # logger.info(f"InitFilter处理消息前，context: {context.__dict__}")
         try:
-            context.forward_via_forward_messages = self._should_forward_without_download(rule)
+            context.forward_via_forward_messages = (
+                not getattr(context, "downloads_allowed", False)
+                and self._should_forward_without_download(rule)
+            )
             if context.forward_via_forward_messages:
                 logger.info("仅媒体类型过滤，启用原消息直接转发模式")
 
@@ -67,18 +70,14 @@ class InitFilter(BaseFilter):
     def _should_forward_without_download(self, rule):
         return (
             rule.use_bot
-            and rule.enable_media_type_filter
             and not rule.is_replace
             and not rule.is_ai
             and not rule.enable_comment_button
             and not rule.is_original_link
             and not rule.is_original_sender
             and not rule.is_original_time
-            and not rule.enable_extension_filter
-            and not rule.enable_media_size_filter
             and not rule.enable_push
             and not rule.enable_only_push
-            and not rule.only_rss
             and not rule.media_allow_text
             and rule.handle_mode == HandleMode.FORWARD
             and rule.is_preview == PreviewMode.FOLLOW

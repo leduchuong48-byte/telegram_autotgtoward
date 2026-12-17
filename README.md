@@ -1,142 +1,197 @@
+<div align="center">
+
+<img src="./web/app/static/icons/icon-192.png" width="88" alt="Telegram AutoTG Toward" />
+
 # Telegram AutoTG Toward
 
-![UI Preview](https://raw.githubusercontent.com/leduchuong48-byte/telegram_autotgtoward/main/images/ui_real/ui_dashboard_real.png)
+**以 Telegram Bot 命令菜单（Menu）为核心、WebUI 为辅助的自托管消息转发控制平台**
 
-[![Docker Pulls](https://img.shields.io/docker/pulls/leduchuong/telegram_chanel_autotoward?logo=docker&label=Docker%20Pulls&style=flat-square)](https://hub.docker.com/r/leduchuong/telegram_chanel_autotoward)
-[![GitHub Stars](https://img.shields.io/github/stars/leduchuong48-byte/telegram_autotgtoward?style=flat-square)](https://github.com/leduchuong48-byte/telegram_autotgtoward/stargazers)
-[![GitHub Forks](https://img.shields.io/github/forks/leduchuong48-byte/telegram_autotgtoward?style=flat-square)](https://github.com/leduchuong48-byte/telegram_autotgtoward/network/members)
-[![GitHub Issues](https://img.shields.io/github/issues/leduchuong48-byte/telegram_autotgtoward?style=flat-square)](https://github.com/leduchuong48-byte/telegram_autotgtoward/issues)
-[![License](https://img.shields.io/github/license/leduchuong48-byte/telegram_autotgtoward?style=flat-square)](https://github.com/leduchuong48-byte/telegram_autotgtoward/blob/main/LICENSE)
-[![Build: Passing](https://img.shields.io/badge/Build-Passing-brightgreen.svg)](#)
-[![Platform: ARM64/AMD64](https://img.shields.io/badge/Platform-ARM64%2FAMD64-blue.svg)](#)
+![Version](https://img.shields.io/badge/Version-3.5-0a84ff?style=flat-square)
+![BotFirst](https://img.shields.io/badge/Control-Telegram_Bot_Menu-26A5E4?style=flat-square&logo=telegram&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.11+-3776ab?style=flat-square&logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/Auxiliary-FastAPI_WebUI-009688?style=flat-square&logo=fastapi&logoColor=white)
+![Storage](https://img.shields.io/badge/SQLite-Job_Queue-34c759?style=flat-square&logo=sqlite&logoColor=white)
+![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)
 
-[English](README_en.md)
+简体中文 · [English](./README_en.md)
 
-> Better alternative to Fluent Reader for E-ink devices.
+[界面预览](#界面预览) · [解决什么问题](#解决什么问题) · [功能与边界](#功能与边界) · [部署方式](#部署方式) · [配置说明](#配置说明) · [安全说明](#安全说明)
 
-Telegram AutoTG Toward 是一个面向自托管场景的 Telegram 转发中控平台，用 WebUI 把规则创建、过滤处理、Bot/Web 联动和可选 RSS 工作流整合到同一套稳定运行链路里。
+</div>
 
-## Why this tool?（为什么要做它）
+---
 
-很多 Telegram 转发工具能跑，但一旦进入长期运行、复杂过滤、多目标同步和媒体限制场景，就会频繁出现丢消息、误转发、规则难维护的问题。`v3.2` 这次重点补强的就是整套链路的稳定性，让它更适合长期开机、自托管和 NAS 场景持续使用。
+## 项目介绍
 
-## 为什么有用（痛点）
+**Telegram AutoTG Toward（v3.5）** 是一个以 **Telegram Bot 交互式命令菜单（Menu）** 为主要操作入口的自托管消息转发服务。日常绑定频道、调整规则开关、配置关键词/替换、开启隐藏来源、搬运讨论区评论以及触发历史回填，全部可以直接在 Telegram 聊天窗口内通过 `/settings` 与 `/` 命令菜单完成；内置的 **WebUI** 则作为辅助工具，方便在需要时浏览全局规则状态、系统日志与死信重试队列。
 
-- 老方案经常在长时间运行后出现转发不稳定、规则失效或行为不一致。
-- 用户模式下未命中筛选条件的消息仍可能被误转发，难以保证结果可控。
-- 传统 Bot-only 管理方式不直观，复杂规则维护成本高，问题定位慢。
+> [!TIP]
+> **Bot 优先体验**：在目标群组发送 `/bind` 绑定来源后，发送 `/settings`（或简写 `/s`）即可呼出双列紧凑交互菜单，所有开关与模式点一下即刻保存生效。详细按钮说明可查阅 [Bot Settings 菜单产品说明书](./docs/bot-settings-product-manual.zh-CN.md)。
 
-## 项目做什么（功能概览）
+> [!NOTE]
+> **默认安全启动**：未显式配置 `FORWARDING_MODE` 时服务将以 `disabled` 模式启动（不连接 Telegram），避免首次部署或版本升级时误发历史消息。
 
-- 通过 WebUI 创建、编辑、启停和测试 Telegram 转发规则。
-- 提供关键词、正则、媒体大小、替换模板、延迟等过滤处理能力。
-- 支持 Bot + Web 双通道联动，并可按需启用 RSS 与 AI 处理扩展。
-- 面向 NAS、HomeLab 与长期运行环境提供更稳定的发布镜像。
+---
 
-## 当前版本亮点
+## 界面预览
 
-- `v3.2` 重点完善整个项目的稳定性，建议现有用户升级。
-- 修复长时间运行场景中的转发不稳定问题。
-- 修复“未命中筛选条件的内容在用户模式仍被转发”的问题，默认改为严格筛选。
+### 1. Telegram Bot 命令菜单（Menu）功能标注示意图
 
-## UI 预览
+![Telegram Bot 命令菜单功能标注示意图](./docs/screenshots/bot-command-menu.png)
 
-![Dashboard](https://raw.githubusercontent.com/leduchuong48-byte/telegram_autotgtoward/main/images/ui_real/ui_dashboard_real.png)
-![New Rule](https://raw.githubusercontent.com/leduchuong48-byte/telegram_autotgtoward/main/images/ui_real/ui_new_rule_forward_real.png)
-![Login](https://raw.githubusercontent.com/leduchuong48-byte/telegram_autotgtoward/main/images/ui_real/ui_login_real.png)
+### 2. `/settings` 双列规则主菜单 · 五大分区标注示意图
 
-## ⚡️ Quick Start (Run in 3 seconds)
+![/settings 双列规则主菜单标注示意图](./docs/screenshots/bot-settings-menu.png)
 
-```bash
-docker run -d --name telegram_autotgtoward --restart unless-stopped -p 1008:8000 --env-file .env -v $(pwd)/db:/app/db -v $(pwd)/sessions:/app/sessions -v $(pwd)/logs:/app/logs -v $(pwd)/config:/app/config -v $(pwd)/rss/data:/app/rss/data -v $(pwd)/rss/media:/app/rss/media leduchuong/telegram_chanel_autotoward:latest
+### 3. Bot 三大核心二级子菜单（AI / 媒体 / 评论搬运）标注示意图
+
+![Bot 三大核心二级子菜单标注示意图](./docs/screenshots/bot-submenus.png)
+
+<details>
+<summary>展开查看辅助功能：WebUI 控制台总览</summary>
+
+<br />
+
+WebUI 作为 Bot 菜单的辅助面板，适合查看多规则总览、运行模式状态与持久化作业队列：
+
+![辅助 WebUI 控制台总览](./docs/screenshots/dashboard.png)
+
+</details>
+
+---
+
+## 解决什么问题
+
+- **随时在 Telegram 内完成全部配置**：无需频繁打开浏览器或手改 YAML，直接在手机/桌面 Telegram 聊天窗口通过 `/` Menu 菜单与 `/settings` 双列按钮完成绑定、开关、加词、替换和回填。
+- **转发链路脆弱、重试易重复**：底层使用持久化 SQLite 作业队列与稳定 MTProto `random_id`，遭遇容器重启或 `FloodWait` 时自动幂等重试，耗尽后转入死信队列供人工处理。
+- **媒体下载占用磁盘与带宽**：允许转发的来源默认走原生转发或 Telegram 服务器侧媒体引用（`InputMedia*`），禁止落盘下载，避免临时文件残留和宿主机 IO 飙升。
+- **来源隐私与评论区信息割裂**：提供独立的 `🙈 隐藏转发模式`、严格视频来源校验，以及 `💬 搬运已有评论（零下载）`（支持限定仅频道主/管理员或全部评论）。
+
+---
+
+## 功能与边界
+
+### 核心能力矩阵
+
+| 模块 | 核心能力 | 实现边界说明 |
+| :--- | :--- | :--- |
+| **Bot 命令与双列菜单** | 内置 `/bind`、`/settings`、`/add`、`/replace`、`/backfill`、`/copy_rule` 等全套命令，双列紧凑按钮点击即保存 | `/settings` 默认按当前目标聊天查找规则，也支持 `/settings <规则ID>` 直达 |
+| **持久化作业队列** | 实时监听与历史回填统一入队，状态覆盖 `queued` / `running` / `retry` / `succeeded` / `rejected` / `dead_letter` | 仅支持单实例 SQLite 持久化队列，不建议多容器共享同一可写数据库 |
+| **零下载媒体策略** | 允许转发的来源禁止磁盘与内存下载；文本/按钮改写使用服务器媒体引用复制 | 若规则与“禁止下载”策略冲突（如强制外部附件下载或 AI 看图上传），任务将被明确标记为 `download_policy` 拒绝，不会静默降级 |
+| **隐私与评论搬运** | 独立 `🙈 隐藏转发模式`、严格视频来源保护、关联讨论区评论零下载搬运 | 跨账号（用户/Bot）媒体引用不共用，由实际发送会话按源消息 ID 重新获取权限与引用 |
+| **过滤与内容增强** | 白名单/黑名单关键词、正则替换、媒体类型/大小/时长/扩展名过滤、AI 改写与定时总结 | 默认严格筛选；替换、AI 逐条处理、正文署名、原始链接等高级加工需选用“机器人”发送账号 |
+| **运行模式与辅助 WebUI** | 支持 `disabled`、`canary`、`active` 三档运行模式；WebUI 辅助查看总览、日志与死信 | `canary` 模式必须挂载隔离的数据库和 session 副本，禁止与生产目录共用可写卷 |
+
+### 核心处理链路
+
+```mermaid
+flowchart LR
+    A["Telegram Bot 命令 / 规则菜单"] --> B["SQLite 规则配置"]
+    C["实时消息 / /backfill 历史回填"] --> D["单一监听器注册表 + SQLite 作业队列"]
+    B --> E["严格过滤与媒体策略引擎"]
+    D --> E
+    E -->|"未命中 / 策略冲突"| F["rejected（记录拒绝原因）"]
+    E -->|"命中规则"| G{"需要文本/AI改写?"}
+    G -->|"否"| H["原生 forwardMessages（零下载）"]
+    G -->|"是"| I["服务器媒体引用 sendMedia（零下载）"]
+    H --> J["succeeded / 评论区零下载搬运"]
+    I --> J
+    H -.->|"重试耗尽"| K["dead_letter（可手动重试）"]
+    I -.->|"重试耗尽"| K
 ```
 
-## Docker Compose（Portainer / NAS 可直接粘贴）
+---
 
-Copy this into Portainer stacks and hit Deploy. Done.
+## 部署方式
+
+### 使用 Docker Compose / Portainer 部署（推荐）
+
+直接使用 Docker Hub 预构建镜像 `leduchuong/telegram_chanel_autotoward:3.5`（或 `:latest`）：
 
 ```yaml
 services:
   autotgtoward:
-    image: leduchuong/telegram_chanel_autotoward:latest
-    container_name: telegram_autotgtoward
-    restart: unless-stopped
+    image: leduchuong/telegram_chanel_autotoward:3.5
+    container_name: autotgtoward
+    restart: always
     ports:
-      - "1008:8000"
+      - "1008:${WEB_PORT:-8000}"
     env_file:
       - .env
+    environment:
+      - INVITE_CODE=${INVITE_CODE}
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY}
+      - TZ=${TZ:-Asia/Shanghai}
+      - WEB_HOST=0.0.0.0
+      - WEB_PORT=${WEB_PORT:-8000}
+      - FORWARDING_MODE=${FORWARDING_MODE:-disabled}
+      - FORWARD_TEMP_DIR=/app/runtime/temp
     volumes:
       - ./db:/app/db
-      - ./sessions:/app/sessions
       - ./logs:/app/logs
+      - ./sessions:/app/sessions
+      - ./runtime/temp:/app/runtime/temp
+      - ./ufb/config:/app/ufb/config
       - ./config:/app/config
-      - ./rss/data:/app/rss/data
-      - ./rss/media:/app/rss/media
 ```
 
-## GitHub Topics（建议至少 5 个）
+初始化并启动容器：
 
-`#nas` `#homelab` `#selfhosted` `#synology` `#unraid` `#telegram` `#automation`
+```bash
+cp .env.example .env
+# 编辑 .env，填写 API_ID、API_HASH、BOT_TOKEN、USER_ID、INVITE_CODE、JWT_SECRET_KEY 等必要配置
+docker compose pull && docker compose up -d
+```
 
-## 镜像说明
+如需从源码本地构建镜像：
 
-`leduchuong/telegram_chanel_autotoward` 是 Telegram AutoTG Toward 的官方 Docker Hub 镜像，默认提供 `latest` 和 `3.2` 两个标签，适合希望快速部署稳定版 Telegram 转发系统的自托管用户。
+```bash
+docker compose -f docker-compose.yml up -d --build
+```
+
+---
 
 ## 配置说明
 
-启动前请准备 `.env`，至少配置 `API_ID`、`API_HASH`、`BOT_TOKEN`、`USER_ID`、`INVITE_CODE` 与 `JWT_SECRET_KEY`。如需启用 RSS、AI 或 UFB 能力，请继续补充相应配置，并持久化 `db/`、`sessions/`、`logs/`、`config/`、`rss/data/` 与 `rss/media/`。
+以下为 `.env` 中最核心的环境变量（部署前请替换为你的实际配置）：
 
-## 如何快速开始（Getting Started）
+| 变量名 | 示例占位值 | 说明 |
+| :--- | :--- | :--- |
+| `API_ID` | `12345678` | Telegram 开发者应用 ID |
+| `API_HASH` | `your-api-key` | Telegram 开发者应用 Hash |
+| `BOT_TOKEN` | `your-token` | Telegram Bot Token（由 BotFather 获取） |
+| `USER_ID` | `100000000` | 管理员 Telegram 数字 ID |
+| `INVITE_CODE` | `change-me` | 辅助 WebUI 首次注册管理员账号所需的邀请码 |
+| `JWT_SECRET_KEY` | `change-me` | 辅助 WebUI 登录态 JWT 签名密钥 |
+| `FORWARDING_MODE` | `disabled` | 运行模式：`disabled`（仅 WebUI）、`canary`（影子验证）、`active`（生产转发） |
+| `WEB_PORT` | `8000` | 容器内辅助 WebUI 端口（默认映射到宿主机 `1008`） |
+| `TZ` | `Asia/Shanghai` | 容器时区 |
 
-### 环境要求
+---
 
-- Docker 24+ 或兼容的容器运行环境
-- 可访问 Telegram API 的网络环境
-- 一份已正确填写的 `.env`
+## 使用方式
 
-### 安装
-
-```bash
-git clone https://github.com/leduchuong48-byte/telegram_autotgtoward.git
-cd telegram_autotgtoward
-cp .env.example .env
-```
-
-### 运行
-
-```bash
-docker compose up -d --build
-```
-
-## 使用示例
+1. **在 Telegram 中使用 Bot 菜单（核心操作）**：将 `.env` 中的 `FORWARDING_MODE` 设为 `active` 并完成会话授权后，在目标群组中发送 `/bind` 绑定源频道，随后发送 `/settings` 打开双列菜单配置过滤、隐私隐藏与子菜单选项，再用 `/add` 添加关键词即可运行。
+2. **使用辅助 WebUI（可选）**：访问 `http://localhost:1008`，用 `INVITE_CODE` 注册管理员账号后即可辅助查看规则总览、日志与死信重试。
+3. **验证代码完整性**（开发者可选）：
 
 ```bash
-docker run -d   --name telegram_autotgtoward   --restart unless-stopped   -p 1008:8000   --env-file .env   -v $(pwd)/db:/app/db   -v $(pwd)/sessions:/app/sessions   -v $(pwd)/logs:/app/logs   -v $(pwd)/config:/app/config   -v $(pwd)/rss/data:/app/rss/data   -v $(pwd)/rss/media:/app/rss/media   leduchuong/telegram_chanel_autotoward:3.2
+python -m pytest -q
+python -m compileall -q ai enums filters forwarding handlers managers models scheduler storage ufb utils web main.py message_listener.py
 ```
 
-## 支持的标签与 Dockerfile
+---
 
-推荐标签为 `latest` 与 `3.2`。`latest` 跟随当前稳定发布，`3.2` 固定到本次稳定性增强版本。构建文件位于仓库根目录的 `Dockerfile`。
+## 安全说明
 
-## 在哪里获得帮助
+> [!IMPORTANT]
+> 首次部署前务必修改默认的 `INVITE_CODE` 与 `JWT_SECRET_KEY`。
 
-- Issues: https://github.com/leduchuong48-byte/telegram_autotgtoward/issues
-- Discussions: https://github.com/leduchuong48-byte/telegram_autotgtoward/discussions
+> [!WARNING]
+> 若需将辅助 WebUI 暴露至公网，请务必通过反向代理启用 HTTPS 与额外访问控制。
 
-## 维护者与贡献者
+---
 
-- Maintainer: [@leduchuong48-byte](https://github.com/leduchuong48-byte)
+## 开源协议
 
-## 许可证
-
-本项目使用 GPL-3.0，详见 `LICENSE`。
-
-## 免责声明
-
-使用本项目即表示你已阅读并同意 [DISCLAIMER.md](DISCLAIMER.md)。
-
-## UI 界面展示
-
-![UI Screenshot](https://raw.githubusercontent.com/leduchuong48-byte/telegram_autotgtoward/main/images/ui_real/ui_dashboard_real.png)
-
-✅ Perfect for Raspberry Pi & Oracle Cloud Free Tier (ARM)
+本项目基于 **GPL-3.0** 协议开源，详见 [LICENSE](./LICENSE)。使用前请阅读 [免责声明](./DISCLAIMER.md)。

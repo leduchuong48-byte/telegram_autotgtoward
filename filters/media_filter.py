@@ -3,6 +3,8 @@ import os
 import asyncio
 from utils.media import get_media_size
 from utils.constants import TEMP_DIR
+from forwarding.media_policy import materialize_media
+from enums.enums import HandleMode
 from filters.base_filter import BaseFilter
 from utils.media import get_max_media_size
 from enums.enums import PreviewMode, CompareMode
@@ -337,17 +339,17 @@ class MediaFilter(BaseFilter):
                             context.should_forward = False
                         return True
 
-            # 如果只转发到RSS，则跳过下载媒体文件，交给RSS处理下载
-            if rule.only_rss:
-                return True
-            if context.forward_via_forward_messages:
+            if (context.forward_via_forward_messages
+                    or not getattr(context, "downloads_allowed", False)
+                    or rule.handle_mode == HandleMode.EDIT):
                 logger.info("原消息直接转发模式，跳过媒体下载")
                 return True
             try:
                 # 下载媒体文件
-                file_path = await event.message.download_media(TEMP_DIR)
+                file_path = await materialize_media(context, event.message)
                 if file_path:
-                    context.media_files.append(file_path)
+                    if file_path not in context.media_files:
+                        context.media_files.append(file_path)
                     logger.info(f'媒体文件已下载到: {file_path}')
             except Exception as e:
                 logger.error(f'下载媒体文件时出错: {str(e)}')

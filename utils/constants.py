@@ -7,18 +7,9 @@ load_dotenv()
 
 # 目录配置
 BASE_DIR = Path(__file__).parent.parent
-TEMP_DIR = os.path.join(BASE_DIR, 'temp')
-
-RSS_HOST = os.getenv('RSS_HOST', '127.0.0.1')
-RSS_PORT = os.getenv('RSS_PORT', '8000')
-
-# RSS基础URL，如果未设置，则使用请求的URL
-RSS_BASE_URL = os.environ.get('RSS_BASE_URL', None)
-
-# RSS媒体文件的基础URL，用于生成媒体链接，如果未设置，则使用请求的URL
-RSS_MEDIA_BASE_URL = os.getenv('RSS_MEDIA_BASE_URL', '')
-
-RSS_ENABLED = os.getenv('RSS_ENABLED', 'false')
+TEMP_DIR = os.path.abspath(
+    os.getenv('FORWARD_TEMP_DIR', os.path.join(BASE_DIR, 'runtime', 'temp'))
+)
 
 RULES_PER_PAGE = int(os.getenv('RULES_PER_PAGE', 20))
 
@@ -26,19 +17,6 @@ PUSH_CHANNEL_PER_PAGE = int(os.getenv('PUSH_CHANNEL_PER_PAGE', 10))
 
 DEFAULT_TIMEZONE = os.getenv('DEFAULT_TIMEZONE', 'Asia/Shanghai')
 PROJECT_NAME = os.getenv('PROJECT_NAME', 'Telegram AutoFoward')
-# RSS相关路径配置
-RSS_MEDIA_PATH = os.getenv('RSS_MEDIA_PATH', './rss/media')
-
-# 转换为绝对路径
-RSS_MEDIA_DIR = os.path.abspath(os.path.join(BASE_DIR, RSS_MEDIA_PATH) 
-                              if not os.path.isabs(RSS_MEDIA_PATH) 
-                              else RSS_MEDIA_PATH)
-
-# RSS数据路径
-RSS_DATA_PATH = os.getenv('RSS_DATA_PATH', './rss/data')
-RSS_DATA_DIR = os.path.abspath(os.path.join(BASE_DIR, RSS_DATA_PATH)
-                            if not os.path.isabs(RSS_DATA_PATH)
-                            else RSS_DATA_PATH)
 
 # 默认AI模型
 DEFAULT_AI_MODEL = os.getenv('DEFAULT_AI_MODEL', 'gpt-4o')
@@ -96,19 +74,3 @@ PUSH_SETTINGS_TEXT = """
 请前往 https://github.com/caronc/apprise/wiki 查看添加推送配置格式说明
 如 `ntfy://ntfy.sh/你的主题名`
 """
-
-
-# 为每个规则生成特定的路径
-def get_rule_media_dir(rule_id):
-    """获取指定规则的媒体目录"""
-    rule_path = os.path.join(RSS_MEDIA_DIR, str(rule_id))
-    # 确保目录存在
-    os.makedirs(rule_path, exist_ok=True)
-    return rule_path
-
-def get_rule_data_dir(rule_id):
-    """获取指定规则的数据目录"""
-    rule_path = os.path.join(RSS_DATA_DIR, str(rule_id))
-    # 确保目录存在
-    os.makedirs(rule_path, exist_ok=True)
-    return rule_path

@@ -7,7 +7,7 @@ from .grok_provider import GrokProvider
 from .claude_provider import ClaudeProvider
 import logging
 from utils.constants import DEFAULT_AI_MODEL
-from rss.app.core.config_manager import config_manager
+from web.app.core.config_manager import config_manager
 
 # 获取日志记录器
 logger = logging.getLogger(__name__)

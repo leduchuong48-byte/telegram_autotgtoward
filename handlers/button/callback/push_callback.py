@@ -1,5 +1,4 @@
 import traceback
-import aiohttp
 import os
 import asyncio
 from telethon.tl import types
@@ -14,7 +13,7 @@ from models.db_operations import DBOperations
 from handlers.button.button_helpers import create_push_settings_buttons
 from telethon import Button
 from sqlalchemy import inspect
-from utils.constants import RSS_HOST, RSS_PORT,RULES_PER_PAGE,PUSH_SETTINGS_TEXT
+from utils.constants import RULES_PER_PAGE, PUSH_SETTINGS_TEXT
 from utils.common import check_and_clean_chats, is_admin
 from utils.auto_delete import reply_and_delete, send_message_and_delete, respond_and_delete
 from managers.state_manager import state_manager

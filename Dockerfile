@@ -18,7 +18,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     gcc \
     python3-dev \
-    && ln -fs /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
+    && echo "Asia/Shanghai" > /etc/timezone \
     && dpkg-reconfigure -f noninteractive tzdata \
     && update-ca-certificates \
     && rm -rf /var/lib/apt/lists/*
@@ -30,8 +30,8 @@ RUN pip install --no-cache-dir --retries 5 --timeout 120 \
     --trusted-host "${PIP_TRUSTED_HOST}" \
     -r requirements.txt
 
-# 创建临时文件目录
-RUN mkdir -p /app/temp
+# 创建专用临时文件目录
+RUN mkdir -p /app/runtime/temp
 
 # 复制应用代码
 COPY . .

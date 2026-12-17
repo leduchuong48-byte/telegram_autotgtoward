@@ -7,10 +7,11 @@ def load_font(size: int):
     except ImportError as exc:
         raise RuntimeError("Pillow is required to generate icons") from exc
 
+    font_root = Path("/usr") / "share" / "fonts" / "truetype"
     font_candidates = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        str(font_root / "dejavu" / "DejaVuSans-Bold.ttf"),
+        str(font_root / "dejavu" / "DejaVuSans.ttf"),
+        str(font_root / "liberation" / "LiberationSans-Bold.ttf"),
         "/System/Library/Fonts/SFNS.ttf",
     ]
     for font_path in font_candidates:
@@ -41,12 +42,12 @@ def generate_icon(size: int, text: str, output_path: Path) -> None:
 
 
 def main() -> None:
-    icon_dir = Path("rss/app/static/icons")
+    icon_dir = Path("web/app/static/icons")
     icon_dir.mkdir(parents=True, exist_ok=True)
 
-    generate_icon(192, "RSS", icon_dir / "icon-192.png")
-    generate_icon(512, "RSS", icon_dir / "icon-512.png")
-    generate_icon(180, "RSS", icon_dir / "apple-icon-180.png")
+    generate_icon(192, "TG", icon_dir / "icon-192.png")
+    generate_icon(512, "TG", icon_dir / "icon-512.png")
+    generate_icon(180, "TG", icon_dir / "apple-icon-180.png")
 
 
 if __name__ == "__main__":

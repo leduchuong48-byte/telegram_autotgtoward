@@ -10,7 +10,7 @@ from utils.common import get_main_module
 import traceback
 from utils.auto_delete import send_message_and_delete
 from models.models import PushConfig
-from rss.app.core.config_manager import config_manager
+from web.app.core.config_manager import config_manager
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +92,12 @@ async def handle_prompt_setting(event, client, sender_id, chat_id, current_state
         if rule:
             old_prompt = getattr(rule, field_name) if hasattr(rule, field_name) else None
             new_prompt = event.message.text
+            if template_type == "ai" and len(new_prompt or "") > 4096:
+                await client.send_message(
+                    chat_id,
+                    "提示词超过 4096 字符，请通过 WebUI 添加或编辑全文。",
+                )
+                return True
             if template_type == "media":
                 raw_value = (event.message.text or "").strip()
                 try:

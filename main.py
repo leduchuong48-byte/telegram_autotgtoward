@@ -1,7 +1,10 @@
-from telethon import TelegramClient, types
+from telethon import types
+from forwarding.controlled_client import DownloadControlledTelegramClient as TelegramClient
+from forwarding.media_policy import cleanup_abandoned_downloads
+from utils.constants import TEMP_DIR
 from telethon.tl.types import BotCommand
 from telethon.tl.functions.bots import SetBotCommandsRequest
-from models.models import init_db
+from models.models import init_db, get_database_url
 from dotenv import load_dotenv
 from message_listener import setup_listeners
 import os
@@ -13,12 +16,19 @@ from models.db_operations import DBOperations
 from scheduler.summary_scheduler import SummaryScheduler
 from scheduler.chat_updater import ChatUpdater
 from handlers.bot_handler import send_welcome_message
-from rss.main import app as rss_app
-from rss.app.core import bot_runtime
-from rss.app.core.config_manager import config_manager
-from rss.app.core.handler_loader import register_all_handlers
-from rss.app.core.forwarding_service import forwarding_service
+from web.main import app as web_app
+from web.app.core import bot_runtime
+from web.app.core.config_manager import config_manager
+from web.app.core.handler_loader import register_all_handlers, reset_handler_registration
 from utils.log_config import setup_logging
+from message_listener import reset_listener_registration
+from web.app.core.runtime_registry import listener_registry
+from forwarding.runtime import ForwardingRuntime
+from forwarding.service import configure_forwarding_runtime
+from forwarding.worker import ForwardingWorker, TelegramJobProcessor
+from forwarding.mode import ForwardingMode, get_forwarding_mode
+from storage.database import sqlite_path_from_url
+from storage.job_store import ForwardJobStore
 
 # 设置Docker日志的默认配置，如果docker-compose.yml中没有配置日志选项将使用这些值
 os.environ.setdefault('DOCKER_LOG_MAX_SIZE', '10m')
@@ -31,12 +41,15 @@ logger = logging.getLogger(__name__)
 
 # 加载环境变量
 load_dotenv()
+forwarding_mode = get_forwarding_mode(os.getenv('FORWARDING_MODE'))
+logger.info('Forwarding mode: %s', forwarding_mode.value)
 
 # 创建 DBOperations 实例
 db_ops = None
 
 scheduler = None
 chat_updater = None
+forwarding_worker = None
 
 user_client = None
 bot_client = None
@@ -45,10 +58,19 @@ phone_number = ''
 _runtime_signature = None
 _system_ready_lock = asyncio.Lock()
 _service_start_lock = asyncio.Lock()
+_runtime_recovery_lock = asyncio.Lock()
 
 
 def _normalize_value(value) -> str:
     return (value or '').strip()
+
+
+def get_forward_worker_concurrency() -> int:
+    try:
+        return max(1, min(32, int(os.getenv('FORWARD_WORKER_CONCURRENCY', '4'))))
+    except (TypeError, ValueError):
+        logger.warning('FORWARD_WORKER_CONCURRENCY 无效，使用默认值 4')
+        return 4
 
 
 def get_telegram_settings() -> dict:
@@ -92,6 +114,13 @@ def has_required_telegram_config(values: dict | None = None) -> tuple[bool, list
 async def initialize_runtime_from_config(force: bool = False) -> bool:
     global user_client, bot_client, bot_token, phone_number, _runtime_signature
 
+    if not forwarding_mode.connect_telegram:
+        bot_runtime.bind_clients(None, None, asyncio.get_running_loop())
+        bot_runtime.set_login_status('disabled')
+        bot_runtime.set_runtime_phase('disabled')
+        bot_runtime.set_runtime_reason('forwarding_disabled')
+        return False
+
     values = get_telegram_settings()
     ok, missing = has_required_telegram_config(values)
     if not ok:
@@ -129,16 +158,6 @@ async def initialize_runtime_from_config(force: bool = False) -> bool:
     return True
 
 
-def schedule_forwarding_reload(_: dict | None = None) -> None:
-    loop = bot_runtime.runtime_loop
-    client = bot_runtime.user_client
-    if loop is None or not loop.is_running() or client is None:
-        logger.warning('ForwardingService: runtime 未就绪，跳过重载')
-        return
-    loop.call_soon_threadsafe(asyncio.create_task, forwarding_service.reload_rules(client))
-
-
-config_manager.register_reload_handler(schedule_forwarding_reload)
 logger.info('Config file path resolved to: %s', config_manager.config_path)
 
 
@@ -150,19 +169,20 @@ async def init_db_ops():
     return db_ops
 
 
-# 创建文件夹
+# 创建会话目录
 os.makedirs('./sessions', exist_ok=True)
-os.makedirs('./temp', exist_ok=True)
-
-
-# 清空./temp文件夹
-def clear_temp_dir():
-    for file in os.listdir('./temp'):
-        os.remove(os.path.join('./temp', file))
+cleanup_abandoned_downloads(TEMP_DIR)
 
 
 # 初始化数据库
 engine = init_db()
+forward_job_store = ForwardJobStore(sqlite_path_from_url(get_database_url()))
+forward_job_store.ensure_schema()
+recovered_jobs = forward_job_store.requeue_running()
+if recovered_jobs:
+    logger.warning("Recovered %s interrupted forwarding jobs", recovered_jobs)
+forwarding_runtime = ForwardingRuntime(forward_job_store)
+configure_forwarding_runtime(forwarding_runtime)
 
 
 async def refresh_dialog_cache(client, label):
@@ -185,7 +205,7 @@ async def ensure_bot_authorized():
 
 
 async def start_services():
-    global scheduler, chat_updater
+    global scheduler, chat_updater, forwarding_worker
     async with _service_start_lock:
         if bot_runtime.services_started:
             return
@@ -194,15 +214,29 @@ async def start_services():
         current_bot = bot_runtime.bot_client
         if current_user is None or current_bot is None:
             logger.warning('Telegram 客户端未初始化，跳过启动服务')
+            bot_runtime.set_runtime_phase('degraded')
             bot_runtime.set_runtime_reason('clients_not_initialized')
             return
 
         try:
             await init_db_ops()
             await ensure_bot_authorized()
-            await register_all_handlers(current_bot)
-            await forwarding_service.reload_rules(current_user)
+            await setup_listeners(
+                current_user,
+                current_bot,
+                register_bot_handlers=False,
+                capture_only=not forwarding_mode.deliver_messages,
+            )
 
+            if not forwarding_mode.deliver_messages:
+                bot_runtime.mark_services_started()
+                bot_runtime.set_login_status('logged_in')
+                bot_runtime.set_runtime_phase('canary')
+                bot_runtime.set_runtime_reason('delivery_disabled_canary')
+                logger.warning('Canary mode is capturing jobs without Telegram delivery')
+                return
+
+            await register_all_handlers(current_bot)
             hardcoded_targets = [
                 # "https://t.me/你的公开群组"
             ]
@@ -233,7 +267,13 @@ async def start_services():
             await refresh_dialog_cache(current_user, '用户客户端')
             await refresh_dialog_cache(current_bot, '机器人客户端')
 
-            await setup_listeners(current_user, current_bot, register_bot_handlers=False)
+            forwarding_worker = ForwardingWorker(
+                forwarding_runtime,
+                TelegramJobProcessor(current_user, current_bot),
+                concurrency=get_forward_worker_concurrency(),
+            )
+            forwarding_worker.start()
+
             await register_bot_commands(current_bot)
 
             scheduler = SummaryScheduler(current_user, current_bot)
@@ -246,9 +286,11 @@ async def start_services():
 
             bot_runtime.mark_services_started()
             bot_runtime.set_login_status('logged_in')
+            bot_runtime.set_runtime_phase('ready')
             bot_runtime.set_runtime_reason('')
         except Exception as exc:
             bot_runtime.mark_services_stopped()
+            bot_runtime.set_runtime_phase('degraded')
             bot_runtime.set_login_status('waiting_for_phone')
             reason = f'service_start_failed:{exc}'
             if 'database is locked' in str(exc).lower():
@@ -257,17 +299,68 @@ async def start_services():
             logger.exception('start_services failed: %s', exc)
             raise
 
+
+
+async def recover_runtime(reason: str = "runtime_recovery") -> bool:
+    async with _runtime_recovery_lock:
+        logger.warning('Runtime recovery started: %s', reason)
+        bot_runtime.mark_recovery_started(reason)
+        bot_runtime.mark_services_stopped()
+
+        try:
+            await shutdown_services()
+        except Exception as exc:
+            logger.warning('shutdown_services during recovery failed: %s', exc)
+
+        reset_handler_registration()
+        reset_listener_registration()
+
+        try:
+            ok = await ensure_system_ready(force_runtime_init=True)
+            if ok:
+                bot_runtime.reset_reconnect_failures()
+                if forwarding_mode is ForwardingMode.DISABLED:
+                    bot_runtime.set_runtime_phase('disabled')
+                    bot_runtime.set_runtime_reason('forwarding_disabled')
+                elif forwarding_mode is ForwardingMode.CANARY:
+                    bot_runtime.set_runtime_phase('canary')
+                    bot_runtime.set_runtime_reason('delivery_disabled_canary')
+                else:
+                    bot_runtime.mark_recovery_finished('')
+                logger.info('Runtime recovery finished successfully')
+                return True
+
+            bot_runtime.set_runtime_phase('degraded')
+            bot_runtime.set_runtime_reason('recovery_not_ready')
+            logger.error('Runtime recovery ended but system not ready')
+            return False
+        except Exception as exc:
+            bot_runtime.set_runtime_phase('degraded')
+            bot_runtime.set_runtime_reason(f'recovery_failed:{exc}')
+            logger.exception('Runtime recovery failed: %s', exc)
+            return False
+
 async def ensure_system_ready(force_runtime_init: bool = False) -> bool:
     async with _system_ready_lock:
+        if not forwarding_mode.connect_telegram:
+            bot_runtime.bind_clients(None, None, asyncio.get_running_loop())
+            bot_runtime.mark_services_stopped()
+            bot_runtime.set_login_status('disabled')
+            bot_runtime.set_runtime_phase('disabled')
+            bot_runtime.set_runtime_reason('forwarding_disabled')
+            return True
+
         initialized = await initialize_runtime_from_config(force=force_runtime_init)
         if not initialized:
             bot_runtime.mark_services_stopped()
+            bot_runtime.set_runtime_phase('config_missing')
             bot_runtime.set_runtime_reason('missing_config')
             return False
 
         current_user = bot_runtime.user_client
         if current_user is None:
             bot_runtime.mark_services_stopped()
+            bot_runtime.set_runtime_phase('degraded')
             bot_runtime.set_login_status('config_missing')
             bot_runtime.set_runtime_reason('missing_user_client')
             return False
@@ -280,6 +373,7 @@ async def ensure_system_ready(force_runtime_init: bool = False) -> bool:
 
         if not await current_user.is_user_authorized():
             bot_runtime.mark_services_stopped()
+            bot_runtime.set_runtime_phase('degraded')
             bot_runtime.set_login_status('waiting_for_phone')
             bot_runtime.set_runtime_reason('user_auth_required')
             return False
@@ -288,7 +382,11 @@ async def ensure_system_ready(force_runtime_init: bool = False) -> bool:
 
         if bot_runtime.services_started:
             bot_runtime.set_login_status('logged_in')
-            bot_runtime.set_runtime_reason('')
+            if forwarding_mode is ForwardingMode.CANARY:
+                bot_runtime.set_runtime_phase('canary')
+                bot_runtime.set_runtime_reason('delivery_disabled_canary')
+            else:
+                bot_runtime.set_runtime_reason('')
             return True
 
         bot_runtime.set_runtime_reason('service_not_started')
@@ -301,13 +399,18 @@ async def bootstrap_clients():
     except Exception as exc:
         logger.error(f'启动 Telegram 客户端失败: {str(exc)}')
         bot_runtime.mark_services_stopped()
+        bot_runtime.set_runtime_phase('degraded')
         bot_runtime.set_login_status('waiting_for_phone')
         bot_runtime.set_runtime_reason(f'bootstrap_failed:{exc}')
 
 
 async def shutdown_services():
-    global scheduler, chat_updater
+    global scheduler, chat_updater, forwarding_worker
 
+    listener_registry.unregister_all()
+    if forwarding_worker:
+        await forwarding_worker.stop()
+        forwarding_worker = None
     if db_ops and hasattr(db_ops, 'close'):
         await db_ops.close()
     if scheduler:
@@ -333,9 +436,9 @@ async def run_app():
     bot_runtime.set_runtime_initializer(initialize_runtime_from_config)
     bot_runtime.set_service_stopper(shutdown_services)
 
-    rss_host = os.getenv('RSS_HOST', '0.0.0.0')
-    rss_port = int(os.getenv('RSS_PORT', '8000'))
-    config = uvicorn.Config(rss_app, host=rss_host, port=rss_port)
+    web_host = os.getenv('WEB_HOST', '0.0.0.0')
+    web_port = int(os.getenv('WEB_PORT', '8000'))
+    config = uvicorn.Config(web_app, host=web_host, port=web_port)
     server = uvicorn.Server(config)
 
     bootstrap_task = asyncio.create_task(bootstrap_clients())
@@ -521,8 +624,8 @@ async def register_bot_commands(bot):
             description='删除转发规则'
         ),
         BotCommand(
-            command='delete_rss_user',
-            description='删除RSS用户'
+            command='delete_admin_user',
+            description='删除管理用户'
         ),
 
 

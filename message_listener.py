@@ -3,15 +3,14 @@ from models.models import get_session, Chat, ForwardRule
 import logging
 from handlers import user_handler, bot_handler
 from handlers.prompt_handlers import handle_prompt_setting
-import asyncio
 import os
 from dotenv import load_dotenv
 from telethon.tl.types import ChannelParticipantsAdmins
 from managers.state_manager import state_manager
 from telethon.tl import types
-from filters.process import process_forward_rule
-from utils.dedup import build_dedup_key, claim_processed
-from rss.app.core import bot_runtime
+from web.app.core import bot_runtime
+from web.app.core.runtime_registry import listener_registry
+from forwarding.service import get_forwarding_runtime
 from utils.chat_id import normalize_chat_peer_key, build_chat_id_aliases
 # 加载环境变量
 load_dotenv()
@@ -19,12 +18,18 @@ load_dotenv()
 # 获取logger
 logger = logging.getLogger(__name__)
 
-# 添加一个缓存来存储已处理的媒体组
-PROCESSED_GROUPS = set()
-
 BOT_ID = None
 
-async def setup_listeners(user_client, bot_client, register_bot_handlers: bool = True):
+def reset_listener_registration() -> None:
+    listener_registry.unregister_prefix("message_listener:")
+
+
+async def setup_listeners(
+    user_client,
+    bot_client,
+    register_bot_handlers: bool = True,
+    capture_only: bool = False,
+):
     """
     设置消息监听器
     
@@ -33,7 +38,6 @@ async def setup_listeners(user_client, bot_client, register_bot_handlers: bool =
         bot_client: 机器人客户端（用于处理命令和转发）
     """
     global BOT_ID
-    
     # 直接获取机器人ID
     try:
         me = await bot_client.get_me()
@@ -58,19 +62,40 @@ async def setup_listeners(user_client, bot_client, register_bot_handlers: bool =
             return True  # 转换失败时不过滤
     
     # 用户客户端监听器 - 使用过滤器，避免处理机器人消息
-    @user_client.on(events.NewMessage(func=not_from_bot))
     async def user_message_handler(event):
-        await handle_user_message(event, user_client, bot_client)
+        if capture_only:
+            bot_runtime.increment_message_count()
+            await handle_forwarding_event(event)
+        else:
+            await handle_user_message(event, user_client, bot_client)
+
+    listener_registry.register(
+        "message_listener:user",
+        user_client,
+        user_message_handler,
+        events.NewMessage(func=not_from_bot),
+    )
     
     if register_bot_handlers:
         # 机器人客户端监听器 - 使用过滤器
-        @bot_client.on(events.NewMessage(func=not_from_bot))
         async def bot_message_handler(event):
             # logger.info(f"机器人收到非自身消息, 发送者ID: {event.sender_id}")
             await handle_bot_message(event, bot_client)
 
+        listener_registry.register(
+            "message_listener:bot",
+            bot_client,
+            bot_message_handler,
+            events.NewMessage(func=not_from_bot),
+        )
+
         # 注册机器人回调处理器
-        bot_client.add_event_handler(bot_handler.callback_handler)
+        listener_registry.register(
+            "message_listener:bot_callback",
+            bot_client,
+            bot_handler.callback_handler,
+            events.CallbackQuery(),
+        )
 
 async def handle_user_message(event, user_client, bot_client):
     """处理用户客户端收到的消息"""
@@ -108,16 +133,15 @@ async def handle_user_message(event, user_client, bot_client):
             return
         # logger.info("提示词设置处理未完成，继续执行")
 
-    # 检查是否是媒体组消息
-    if event.message.grouped_id:
-        # 如果这个媒体组已经处理过，就跳过
-        group_key = f"{chat_id}:{event.message.grouped_id}"
-        if group_key in PROCESSED_GROUPS:
-            return
-        # 标记这个媒体组为已处理
-        PROCESSED_GROUPS.add(group_key)
-        asyncio.create_task(clear_group_cache(group_key))
-    
+    await handle_forwarding_event(event)
+
+
+async def handle_forwarding_event(event):
+    """Resolve enabled rules and durably enqueue forwarding work only."""
+    chat = await event.get_chat()
+    raw_chat_id = getattr(chat, 'id', None)
+    chat_id = normalize_chat_peer_key(raw_chat_id)
+
     # 首先检查数据库中是否有该聊天的转发规则
     session = get_session()
     try:
@@ -154,22 +178,29 @@ async def handle_user_message(event, user_client, bot_client):
         # 添加日志：处理规则
         logger.info(f'找到 {len(rules)} 条转发规则')
         
-        # 处理每条转发规则
+        forwarding_runtime = get_forwarding_runtime()
+
+        # 事件监听器只负责入队，所有投递由持久化 worker 处理。
         for rule in rules:
             target_chat = rule.target_chat
             if not rule.enable_rule:
                 logger.info(f'规则 {rule.id} 未启用')
                 continue
-            dedup_key = build_dedup_key(event)
-            if dedup_key and not claim_processed(rule.id, dedup_key):
-                logger.info(f'规则 {rule.id} 已处理过该消息，跳过: {dedup_key}')
-                continue
-            logger.info(f'处理转发规则 ID: {rule.id} (从 {source_chat.name} 转发到: {target_chat.name})')
-            if rule.use_bot:
-                # 直接使用过滤器模块中的process_forward_rule函数
-                await process_forward_rule(bot_client, event, str(chat_id), rule)
+            enqueue_result = forwarding_runtime.enqueue(rule, event)
+            if enqueue_result.created:
+                logger.info(
+                    '转发任务已入队: job=%s rule=%s source=%s target=%s',
+                    enqueue_result.job.id,
+                    rule.id,
+                    source_chat.name,
+                    target_chat.name,
+                )
             else:
-                await user_handler.process_forward_rule(user_client, event, str(chat_id), rule)
+                logger.info(
+                    '重复转发任务已忽略: rule=%s key=%s',
+                    rule.id,
+                    enqueue_result.job.dedup_key if enqueue_result.job else 'receipt',
+                )
         
     except Exception as e:
         logger.error(f'处理用户消息时发生错误: {str(e)}')
@@ -217,8 +248,3 @@ async def handle_bot_message(event, bot_client):
     except Exception as e:
         logger.error(f'处理机器人命令时发生错误: {str(e)}')
         logger.exception(e)
-
-async def clear_group_cache(group_key, delay=300):  # 5分钟后清除缓存
-    """清除已处理的媒体组记录"""
-    await asyncio.sleep(delay)
-    PROCESSED_GROUPS.discard(group_key) 

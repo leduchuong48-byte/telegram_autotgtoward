@@ -2,7 +2,7 @@ import logging
 
 from sqlalchemy.exc import IntegrityError
 
-from models.models import ProcessedMessage, get_session
+from models.models import ForwardReceipt, get_session
 
 logger = logging.getLogger(__name__)
 
@@ -33,15 +33,11 @@ def build_dedup_key(event) -> str | None:
         return None
 
 
-def claim_processed(rule_id: int, dedup_key: str) -> bool:
-    """
-    先占位再处理：确保“绝不重复”。
-
-    返回 True 表示本次获得处理权；False 表示已处理/已占位，应跳过。
-    """
+def record_processed(rule_id: int, dedup_key: str) -> bool:
+    """在投递成功后记录永久去重凭据。"""
     session = get_session()
     try:
-        session.add(ProcessedMessage(rule_id=rule_id, dedup_key=dedup_key))
+        session.add(ForwardReceipt(rule_id=rule_id, dedup_key=dedup_key))
         session.commit()
         return True
     except IntegrityError:
@@ -55,13 +51,16 @@ def claim_processed(rule_id: int, dedup_key: str) -> bool:
         session.close()
 
 
+claim_processed = record_processed
+
+
 def is_processed(rule_id: int, dedup_key: str) -> bool:
     """检查是否已处理过（不写入）。"""
     session = get_session()
     try:
         exists = (
-            session.query(ProcessedMessage)
-            .filter(ProcessedMessage.rule_id == rule_id, ProcessedMessage.dedup_key == dedup_key)
+            session.query(ForwardReceipt)
+            .filter(ForwardReceipt.rule_id == rule_id, ForwardReceipt.dedup_key == dedup_key)
             .first()
             is not None
         )

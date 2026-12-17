@@ -1,0 +1,14 @@
+{% macro details(key, guide, sections) -%}
+<details class="setting-help">
+    <summary>📖 完整说明</summary>
+    <div class="setting-help-body">
+        <p class="setting-note">旧名称：{{ guide[key].legacy }}</p>
+        {% for section in sections %}
+        <div class="setting-help-row">
+            <strong>{{ section }}</strong>
+            <p>{{ guide[key][section] }}</p>
+        </div>
+        {% endfor %}
+    </div>
+</details>
+{%- endmacro %}

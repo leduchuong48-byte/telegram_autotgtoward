@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, ForeignKey, Enum, UniqueConstraint, DateTime, inspect, text
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, ForeignKey, Enum, UniqueConstraint, DateTime, Text, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship, sessionmaker
@@ -69,6 +69,8 @@ class ForwardRule(Base):
     ufb_domain = Column(String, nullable=True)
     ufb_item = Column(String, nullable=True,default='main')
     is_delete_original = Column(Boolean, default=False)  # 是否删除原始消息
+    strict_hide_sender = Column(Boolean, nullable=False, default=True, server_default="1")  # 隐藏转发标记和自动署名
+    hide_forward_source = Column(Boolean, nullable=False, default=True, server_default="1")  # 隐藏 Telegram 转发来源
     is_original_sender = Column(Boolean, default=False)  # 是否附带原始消息发送人名称
     userinfo_template = Column(String, default='**{name}**', nullable=True)  # 用户信息模板
     time_template = Column(String, default='{time}', nullable=True)  # 时间模板
@@ -79,6 +81,9 @@ class ForwardRule(Base):
     is_filter_user_info = Column(Boolean, default=False)  # 是否过滤用户信息
     handle_mode = Column(Enum(HandleMode), nullable=False, default=HandleMode.FORWARD) # 处理模式,编辑模式和转发模式，默认转发
     enable_comment_button = Column(Boolean, default=False)  # 是否添加对应消息的评论区直达按钮
+    enable_comment_forward = Column(Boolean, nullable=False, default=False, server_default="0")  # 是否搬运主帖下的已有评论（严格零下载）
+    comment_forward_scope = Column(String(24), nullable=False, default="owner_only", server_default="owner_only")  # 评论搬运过滤范围: owner_only / all
+    comment_forward_max_count = Column(Integer, nullable=False, default=30, server_default="30")  # 单帖最多搬运评论数（0为不限）
     enable_media_type_filter = Column(Boolean, default=False)  # 是否启用媒体类型过滤
     media_type_filter_mode = Column(Enum(AddMode), nullable=False, default=AddMode.BLACKLIST)  # 媒体类型过滤模式
     enable_media_size_filter = Column(Boolean, default=False)  # 是否启用媒体大小过滤
@@ -117,8 +122,6 @@ class ForwardRule(Base):
     is_top_summary = Column(Boolean, default=True) # 是否顶置总结消息
     enable_delay = Column(Boolean, default=False)  # 是否启用延迟处理
     delay_seconds = Column(Integer, default=5)  # 延迟处理秒数
-    # RSS相关字段
-    only_rss = Column(Boolean, default=False)  # 是否只转发RSS
     # 同步功能相关
     enable_sync = Column(Boolean, default=False)  # 是否启用规则同步功能
 
@@ -134,7 +137,6 @@ class ForwardRule(Base):
     replace_rules = relationship('ReplaceRule', back_populates='rule', cascade="all, delete-orphan")
     media_types = relationship('MediaTypes', uselist=False, back_populates='rule', cascade="all, delete-orphan")
     media_extensions = relationship('MediaExtensions', back_populates='rule', cascade="all, delete-orphan")
-    rss_config = relationship('RSSConfig', uselist=False, back_populates='rule', cascade="all, delete-orphan")
     rule_syncs = relationship('RuleSync', back_populates='rule', cascade="all, delete-orphan")
     push_config = relationship('PushConfig', uselist=False, back_populates='rule', cascade="all, delete-orphan")
 
@@ -171,17 +173,54 @@ class ReplaceRule(Base):
         UniqueConstraint('rule_id', 'pattern', 'content', name='unique_rule_pattern_content'),
     )
 
-class ProcessedMessage(Base):
-    __tablename__ = 'processed_messages'
+class ForwardReceipt(Base):
+    __tablename__ = 'forward_receipts'
 
     id = Column(Integer, primary_key=True)
     rule_id = Column(Integer, ForeignKey('forward_rules.id'), nullable=False)
     dedup_key = Column(String, nullable=False)
-    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    completed_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    outcome = Column(String, nullable=False, default='succeeded')
+    legacy_assumed_success = Column(Boolean, nullable=False, default=False)
 
     __table_args__ = (
-        UniqueConstraint('rule_id', 'dedup_key', name='unique_rule_dedup_key'),
+        UniqueConstraint('rule_id', 'dedup_key', name='unique_forward_receipt'),
     )
+
+
+class ForwardJobRecord(Base):
+    __tablename__ = 'forward_jobs'
+
+    id = Column(Integer, primary_key=True)
+    rule_id = Column(Integer, ForeignKey('forward_rules.id'), nullable=False)
+    source_peer = Column(String, nullable=False)
+    target_peer = Column(String, nullable=False)
+    dedup_key = Column(String, nullable=False)
+    message_ids = Column(Text, nullable=False)
+    use_bot = Column(Boolean, nullable=False)
+    primary_delivery_started = Column(Boolean, nullable=False, default=False)
+    primary_delivered = Column(Boolean, nullable=False, default=False)
+    push_delivery_started = Column(Boolean, nullable=False, default=False)
+    push_delivered = Column(Boolean, nullable=False, default=False)
+    status = Column(String, nullable=False, default='queued')
+    attempt_count = Column(Integer, nullable=False, default=0)
+    random_ids = Column(Text, nullable=False)
+    next_attempt_at = Column(String, nullable=True)
+    last_error = Column(Text, nullable=True)
+    created_at = Column(String, nullable=False)
+    updated_at = Column(String, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint('rule_id', 'dedup_key', name='unique_forward_job'),
+    )
+
+
+class SchemaMigration(Base):
+    __tablename__ = 'schema_migrations'
+
+    version = Column(Integer, primary_key=True)
+    name = Column(String, nullable=False)
+    applied_at = Column(String, nullable=False)
 
 class MediaTypes(Base):
     __tablename__ = 'media_types'
@@ -237,52 +276,6 @@ class PushConfig(Base):
     # 关系
     rule = relationship('ForwardRule', back_populates='push_config')
 
-class RSSConfig(Base):
-    __tablename__ = 'rss_configs'
-
-    id = Column(Integer, primary_key=True)
-    rule_id = Column(Integer, ForeignKey('forward_rules.id'), nullable=False, unique=True)
-    enable_rss = Column(Boolean, default=False)  # 是否启用RSS
-    rule_title = Column(String, nullable=True)  # RSS feed 标题
-    rule_description = Column(String, nullable=True)  # RSS feed 描述
-    language = Column(String, default='zh-CN')  # RSS feed 语言
-    max_items = Column(Integer, default=50)  # RSS feed 最大条目数
-    # 是否启用自动提取标题和内容
-    is_auto_title = Column(Boolean, default=False)
-    is_auto_content = Column(Boolean, default=False)
-    # 是否启用ai提取标题和内容
-    is_ai_extract = Column(Boolean, default=False)
-    # ai提取标题和内容的prompt
-    ai_extract_prompt = Column(String, nullable=True)
-    is_auto_markdown_to_html = Column(Boolean, default=False)
-    # 是否启用自定义提取标题和内容的正则表达式
-    enable_custom_title_pattern = Column(Boolean, default=False)
-    enable_custom_content_pattern = Column(Boolean, default=False)
-
-    # 关系
-    rule = relationship('ForwardRule', back_populates='rss_config')
-    patterns = relationship('RSSPattern', back_populates='rss_config', cascade="all, delete-orphan")
-
-
-class RSSPattern(Base):
-    __tablename__ = 'rss_patterns'
-
-
-    id = Column(Integer, primary_key=True)
-    rss_config_id = Column(Integer, ForeignKey('rss_configs.id'), nullable=False)
-    pattern = Column(String, nullable=False)  # 正则表达式模式
-    pattern_type = Column(String, nullable=False)  # 模式类型: 'title' 或 'content'
-    priority = Column(Integer, default=0)  # 执行优先级,数字越小优先级越高
-
-
-    # 关系
-    rss_config = relationship('RSSConfig', back_populates='patterns')
-
-    # 添加联合唯一约束
-    __table_args__ = (
-        UniqueConstraint('rss_config_id', 'pattern', 'pattern_type', name='unique_rss_pattern'),
-    )
-
 class User(Base):
     __tablename__ = 'users'
 
@@ -310,17 +303,6 @@ def migrate_db(engine):
             if 'users' not in existing_tables:
                 logging.info("创建users表...")
                 User.__table__.create(engine)
-
-            # 如果rss_configs表不存在，创建表
-            if 'rss_configs' not in existing_tables:
-                logging.info("创建rss_configs表...")
-                RSSConfig.__table__.create(engine)
-                
-
-            # 如果rss_patterns表不存在，创建表
-            if 'rss_patterns' not in existing_tables:
-                logging.info("创建rss_patterns表...")
-                RSSPattern.__table__.create(engine)
 
             # 如果push_configs表不存在，创建表
             if 'push_configs' not in existing_tables:
@@ -396,6 +378,8 @@ def migrate_db(engine):
 
     # 需要添加的新列及其默认值
     forward_rules_new_columns = {
+        'strict_hide_sender': 'ALTER TABLE forward_rules ADD COLUMN strict_hide_sender BOOLEAN NOT NULL DEFAULT FALSE',
+        'hide_forward_source': 'ALTER TABLE forward_rules ADD COLUMN hide_forward_source BOOLEAN NOT NULL DEFAULT TRUE',
         'is_ai': 'ALTER TABLE forward_rules ADD COLUMN is_ai BOOLEAN DEFAULT FALSE',
         'ai_model': 'ALTER TABLE forward_rules ADD COLUMN ai_model VARCHAR DEFAULT NULL',
         'ai_prompt': 'ALTER TABLE forward_rules ADD COLUMN ai_prompt VARCHAR DEFAULT NULL',
@@ -414,6 +398,9 @@ def migrate_db(engine):
         'delay_seconds': 'ALTER TABLE forward_rules ADD COLUMN delay_seconds INTEGER DEFAULT 5',
         'handle_mode': 'ALTER TABLE forward_rules ADD COLUMN handle_mode VARCHAR DEFAULT "FORWARD"',
         'enable_comment_button': 'ALTER TABLE forward_rules ADD COLUMN enable_comment_button BOOLEAN DEFAULT FALSE',
+        'enable_comment_forward': 'ALTER TABLE forward_rules ADD COLUMN enable_comment_forward BOOLEAN NOT NULL DEFAULT 0',
+        'comment_forward_scope': "ALTER TABLE forward_rules ADD COLUMN comment_forward_scope VARCHAR(24) NOT NULL DEFAULT 'owner_only'",
+        'comment_forward_max_count': 'ALTER TABLE forward_rules ADD COLUMN comment_forward_max_count INTEGER NOT NULL DEFAULT 30',
         'enable_media_type_filter': 'ALTER TABLE forward_rules ADD COLUMN enable_media_type_filter BOOLEAN DEFAULT FALSE',
         'media_type_filter_mode': 'ALTER TABLE forward_rules ADD COLUMN media_type_filter_mode VARCHAR DEFAULT "BLACKLIST"',
         'enable_media_size_filter': 'ALTER TABLE forward_rules ADD COLUMN enable_media_size_filter BOOLEAN DEFAULT FALSE',
@@ -427,7 +414,6 @@ def migrate_db(engine):
         'extension_filter_mode': 'ALTER TABLE forward_rules ADD COLUMN extension_filter_mode VARCHAR DEFAULT "BLACKLIST"',
         'enable_reverse_blacklist': 'ALTER TABLE forward_rules ADD COLUMN enable_reverse_blacklist BOOLEAN DEFAULT FALSE',
         'enable_reverse_whitelist': 'ALTER TABLE forward_rules ADD COLUMN enable_reverse_whitelist BOOLEAN DEFAULT FALSE',
-        'only_rss': 'ALTER TABLE forward_rules ADD COLUMN only_rss BOOLEAN DEFAULT FALSE',
         'enable_sync': 'ALTER TABLE forward_rules ADD COLUMN enable_sync BOOLEAN DEFAULT FALSE',
         'userinfo_template': 'ALTER TABLE forward_rules ADD COLUMN userinfo_template VARCHAR DEFAULT "**{name}**"',
         'time_template': 'ALTER TABLE forward_rules ADD COLUMN time_template VARCHAR DEFAULT "{time}"',
@@ -637,6 +623,10 @@ def migrate_db(engine):
 
         except Exception as e:
             logging.error(f'更新唯一约束时出错: {str(e)}')
+
+
+    from storage.privacy_migration import migrate_privacy_mode
+    migrate_privacy_mode(engine)
 
 
 def init_db():

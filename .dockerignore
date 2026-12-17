@@ -33,15 +33,12 @@ ufb/config/*
 **/test/
 **/images/
 
-# 忽略 RSS 相关数据和临时文件
-/rss/media/*
-/rss/data/*
-
 # 忽略日志文件
 logs/*
 
 # 忽略临时文件夹
 /temp/*
+/runtime/temp/*
 
 # 额外忽略 `.git` 和 Docker 相关文件，防止意外复制
 .git
@@ -51,3 +48,16 @@ Dockerfile
 docker-compose.yml
 .github
 .gitattributes
+
+# Never bake private runtime state, old backups or caches into an image
+/db/
+/sessions/
+/runtime/
+/rollback_backups/
+/backups/
+/.venv/
+/.pytest_cache/
+/.mypy_cache/
+/.ruff_cache/
+*.bak*
+*.before-*

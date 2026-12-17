@@ -6,7 +6,7 @@ import logging
 import os
 import random
 import re
-from rss.app.core.config_manager import config_manager
+from web.app.core.config_manager import config_manager
 
 logger = logging.getLogger(__name__)
 

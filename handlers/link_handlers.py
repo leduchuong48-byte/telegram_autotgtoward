@@ -1,7 +1,7 @@
 import re
 import os
 import logging
-from utils.common import get_main_module, get_user_id
+from utils.common import get_main_module, get_user_id, reply_and_delete
 from utils.constants import TEMP_DIR
 
 logger = logging.getLogger(__name__)
@@ -54,104 +54,25 @@ async def handle_message_link(client, event):
         await reply_and_delete(event,'⚠️ 处理消息时出错，请确保链接正确且有权限访问该消息。')
 
 async def handle_media_group(client, user_client, chat_id, message, event):
-    """处理媒体组消息"""
-    files = []  # 将 files 移到外层作用域
-    try:
-        # 收集媒体组的所有消息
-        media_group_messages = []
-        caption = None
-        buttons = None
-        
-        # 在消息ID前后范围内搜索同组消息
-        async for grouped_message in user_client.iter_messages(
-            chat_id,
-            limit=20,
-            min_id=message.id - 10,
-            max_id=message.id + 10
-        ):
-            if grouped_message.grouped_id == message.grouped_id:
-                media_group_messages.append(grouped_message)
-                # 保存第一条消息的文本和按钮
-                if not caption:
-                    caption = grouped_message.text
-                    buttons = grouped_message.buttons if hasattr(grouped_message, 'buttons') else None
+    from forwarding.reference_transport import copy_media_references
+    messages = []
+    async for item in user_client.iter_messages(chat_id, limit=20,
+            min_id=message.id - 10, max_id=message.id + 10):
+        if item.grouped_id == message.grouped_id and item.media:
+            messages.append(item)
+    messages.sort(key=lambda item: item.id)
+    if messages:
+        await copy_media_references(client, user_client, chat_id, event.chat_id,
+            messages, messages[0].text or '', 'Markdown', buttons=message.buttons)
 
-        if media_group_messages:
-            # 下载所有媒体文件
-            for msg in media_group_messages:
-                if msg.media:
-                    try:
-                        file_path = await msg.download_media(TEMP_DIR)
-                        if file_path:
-                            files.append(file_path)
-                            logger.info(f'已下载媒体文件: {file_path}')
-                    except Exception as e:
-                        logger.error(f'下载媒体文件失败: {str(e)}')
-
-            if files:
-                # 发送媒体组
-                await client.send_file(
-                    event.chat_id,
-                    files,
-                    caption=caption,
-                    parse_mode='Markdown',
-                    buttons=buttons
-                )
-                logger.info(f'已转发媒体组消息，共 {len(files)} 个文件')
-
-    except Exception as e:
-        logger.error(f'处理媒体组消息时出错: {str(e)}')
-        raise
-    finally:
-        # 确保清理所有临时文件
-        for file_path in files:
-            try:
-                if os.path.exists(file_path):
-                    os.remove(file_path)
-                    logger.info(f'已删除临时文件: {file_path}')
-            except Exception as e:
-                logger.error(f'删除临时文件失败 {file_path}: {str(e)}')
 
 async def handle_single_message(client, message, event):
-    """处理单条消息"""
-    parse_mode = 'Markdown'
-    buttons = message.buttons if hasattr(message, 'buttons') else None
-    file_path = None
-
-    try:
-        if message.media:
-            # 处理媒体消息
-            file_path = await message.download_media(TEMP_DIR)
-            if file_path:
-                logger.info(f'已下载媒体文件: {file_path}')
-                caption = message.text if message.text else ''
-                await client.send_file(
-                    event.chat_id,
-                    file_path,
-                    caption=caption,
-                    parse_mode=parse_mode,
-                    buttons=buttons
-                )
-                logger.info('已转发单条媒体消息')
-        else:
-            # 处理纯文本消息
-            await client.send_message(
-                event.chat_id,
-                message.text,
-                parse_mode=parse_mode,
-                link_preview=True,
-                buttons=buttons
-            )
-            logger.info('已转发文本消息')
-
-    except Exception as e:
-        logger.error(f'处理单条消息时出错: {str(e)}')
-        raise
-    finally:
-        # 确保清理临时文件
-        if file_path and os.path.exists(file_path):
-            try:
-                os.remove(file_path)
-                logger.info(f'已删除临时文件: {file_path}')
-            except Exception as e:
-                logger.error(f'删除临时文件失败 {file_path}: {str(e)}')
+    from forwarding.reference_transport import copy_media_references
+    if message.media and not getattr(message, 'web_preview', None):
+        await copy_media_references(client, getattr(message, '_client', client),
+            message.chat_id, event.chat_id, [message], message.text or '',
+            'Markdown', buttons=message.buttons)
+    else:
+        await client.send_message(event.chat_id, message.message or '',
+            formatting_entities=message.entities, parse_mode=None,
+            link_preview=True, buttons=message.buttons)

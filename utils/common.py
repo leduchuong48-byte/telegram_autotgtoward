@@ -12,9 +12,22 @@ from utils.auto_delete import respond_and_delete,reply_and_delete,async_delete_u
 from datetime import datetime, timedelta
 
 from utils.constants import AI_SETTINGS_TEXT,MEDIA_SETTINGS_TEXT
-from rss.app.core.config_manager import config_manager
+from web.app.core.config_manager import config_manager
 
 logger = logging.getLogger(__name__)
+
+BOT_PROMPT_PREVIEW_LENGTH = 500
+
+
+def format_bot_prompt_preview(prompt, max_length=BOT_PROMPT_PREVIEW_LENGTH):
+    """Keep Bot settings messages below Telegram's message size limit."""
+    value = prompt or '未设置'
+    if len(value) <= max_length:
+        return value
+    return (
+        f"{value[:max_length]}\n\n"
+        f"...（共 {len(value)} 字符，请通过 WebUI 查看或编辑全文）"
+    )
 
 async def get_main_module():
     """获取 main 模块"""
@@ -235,8 +248,12 @@ async def get_media_settings_text():
 
 async def get_ai_settings_text(rule):
     """生成AI设置页面的文本"""
-    ai_prompt = rule.ai_prompt or os.getenv('DEFAULT_AI_PROMPT', '未设置')
-    summary_prompt = rule.summary_prompt or os.getenv('DEFAULT_SUMMARY_PROMPT', '未设置')
+    ai_prompt = format_bot_prompt_preview(
+        rule.ai_prompt or os.getenv('DEFAULT_AI_PROMPT', '未设置')
+    )
+    summary_prompt = format_bot_prompt_preview(
+        rule.summary_prompt or os.getenv('DEFAULT_SUMMARY_PROMPT', '未设置')
+    )
 
     base_text = AI_SETTINGS_TEXT.format(
         ai_prompt=ai_prompt,
